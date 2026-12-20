@@ -101,7 +101,17 @@ static bool battery_i2c_ready(void) {
     enable_i2c();
     GeniIo io = {geni_read, geni_write, (void *)(uintptr_t)gSe};
     uint32_t config = 0;
-    const int rc = geni_i2c_prepare(&gI2c, &io, TB_BATTERY_I2C_ADDR, &config);
+    int rc = geni_i2c_prepare(&gI2c, &io, TB_BATTERY_I2C_ADDR, &config);
+    if (rc && (!(geni_read((void *)(uintptr_t)gSe, GENI_CLK_CFG) & 1u) ||
+               !geni_read((void *)(uintptr_t)gSe, GENI_SCL_COUNTERS))) {
+        // The stock boot loader normally leaves SE1 configured. If it did not, use the vendor i2c-geni 400 kHz table
+        // (SE_GENI_CLK_SEL at 0x7c, GENI_SER_M_CLK_CFG at 0x48, SCL counters at 0x278; source clock 19.2 MHz) and retry.
+        geni_write((void *)(uintptr_t)gSe, 0x7c, 0);
+        geni_write((void *)(uintptr_t)gSe, GENI_CLK_CFG, (2u << 4) | 1u);
+        geni_write((void *)(uintptr_t)gSe, GENI_SCL_COUNTERS, (7u << 20) | (10u << 10) | 24u);
+        IOLog("tb128fu battery: applied SE1 clock/timing fallback\n");
+        rc = geni_i2c_prepare(&gI2c, &io, TB_BATTERY_I2C_ADDR, &config);
+    }
     if (rc) {
         if (!gPreparedLog) {
             gPreparedLog = true;
