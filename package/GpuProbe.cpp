@@ -1301,19 +1301,22 @@ unsigned gTopLevel;   // the highest level the RPM votes allow; 0 keeps 320 MHz 
 // without CX nothing changes.
 // Then the RPM's clock scaling switch ("clk0" 2 "Enab", rpmScaling): while it is off the RPM keeps the boot loader's rates
 // whatever the votes say (tb128fu-088: DDR 1555 MHz before and after the BIMC vote, of 200..2092 MHz in the DT's
-// ddr-bw-opp-table). As Linux's clk-smd-rpm probe, every RPM clock of qcom,rpmcc-bengal (this tablet's rpmcc) is voted first, a
-// rate one to INT_MAX Hz and a branch on, in both sets, so no bus nobody voted for slows down, then the switch goes on, sleep
-// set first. tb128fu-094 (sent one at a time from 300 s): all 30 acknowledged, DDR 1555 -> 2096 MHz, and the CPU's 32 MiB read
+// ddr-bw-opp-table). As Linux's clk-smd-rpm probe, the RPM clocks of qcom,rpmcc-bengal (this tablet's rpmcc) except qup are voted
+// first, a rate one to INT_MAX Hz and a branch on, in both sets, so no bus nobody voted for slows down, then the switch goes on, sleep
+// set first. qup is not voted (tb128fu-096): its vote to INT_MAX broke the Himax touch controller's firmware download (SPI overlay
+// write HX_ERR_BUS, tb128fu-095). The touch probe configures QUP itself; the boot loader's QUP rate worked before the scaling
+// switch existed. tb128fu-094 (sent one at a time from 300 s): all 30 acknowledged, DDR 1555 -> 2096 MHz, and the CPU's 32 MiB read
 // rate 2370 -> 2854 MiB/s against tb128fu-093 at the same point with the switch off. (tb128fu-089..092 stopped the RPM in
 // rpm_err_fatal at the 31st request, the first to cross the end of a FIFO RpmGlink.cpp then wrapped 8 bytes early.)
 struct RpmClock {uint32_t type, id, key, value;};
 constexpr uint32_t kClk0 = 0x306b6c63, kClk1 = 0x316b6c63, kClk2 = 0x326b6c63, kClka = 0x616b6c63, kCe = 0x6563, kIpa = 0x617069,
-                   kQup = 0x707571, kMmxi = 0x69786d6d, kEnab = 0x62616e45, kSwen = 0x6e657773, kKhz = 0x007a484b,
+                   kMmxi = 0x69786d6d, kEnab = 0x62616e45, kSwen = 0x6e657773, kKhz = 0x007a484b,
                    kIntMaxKhz = 2147484;   // DIV_ROUND_UP(INT_MAX, 1000)
 // clk-smd-rpm.c bengal_clks: bi_tcxo, cnoc, bimc, snoc, qdss, ce1, ipa, qup, mmnrt, mmrt, snoc_periph, snoc_lpass, rf_clk1, rf_clk2.
+// qup (0x707571) is omitted on purpose; see the paragraph above.
 constexpr RpmClock kRpmClocks[] = {
     {kClk0, 0, kEnab, 1}, {kClk1, 1, kKhz, kIntMaxKhz}, {kClk2, 0, kKhz, kIntMaxKhz}, {kClk1, 2, kKhz, kIntMaxKhz},
-    {kClk0, 1, kEnab, 1}, {kCe, 0, kKhz, kIntMaxKhz}, {kIpa, 0, kKhz, kIntMaxKhz}, {kQup, 0, kKhz, kIntMaxKhz},
+    {kClk0, 1, kEnab, 1}, {kCe, 0, kKhz, kIntMaxKhz}, {kIpa, 0, kKhz, kIntMaxKhz},
     {kMmxi, 0, kKhz, kIntMaxKhz}, {kMmxi, 1, kKhz, kIntMaxKhz}, {kClk1, 0, kKhz, kIntMaxKhz}, {kClk1, 5, kKhz, kIntMaxKhz},
     {kClka, 4, kSwen, 1}, {kClka, 5, kSwen, 1}};
 constexpr unsigned kRpmClockCount = sizeof kRpmClocks / sizeof kRpmClocks[0];
