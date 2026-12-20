@@ -291,6 +291,11 @@ run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func','--globalize-
      battery_obj,battery_late])
 require(code(battery_obj.read_bytes(),macho(battery_obj.read_bytes()))==
         code(battery_late.read_bytes(),macho(battery_late.read_bytes())),'Owned battery instructions unchanged by late init staging')
+# The PMIC buttons (ButtonsProbe.cpp): PON kpdpwr/resin and PMIC GPIO5 polled through the SPMI arbiter and fed to
+# NativeHidInput's button sink (PON is also used by BootResetCore.h, so the arbiter layout comes from that header).
+buttons_source=ROOT/'kits/tb128fu/ButtonsProbe.cpp';buttons_obj=OUT/'ButtonsProbe.o'
+run([str(buttons_source) if str(arg)==str(source) else str(buttons_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+    +['-I',str(ROOT/'kits/tb128fu')],cwd=r['directory'])
 touch_source=ROOT/'kits/tb128fu/TouchState.cpp'
 touch_obj=OUT/'TouchState.o'
 run([str(touch_source) if str(arg)==str(source) else str(touch_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd],cwd=r['directory'])
@@ -322,7 +327,7 @@ def c_compile(c_source,c_obj):
         elif not value.startswith('-W'):out.append(value)
         j+=1
     run(out+['-Wall','-Wextra','-Werror']+touch_includes,cwd=c_record['directory'])
-touch_objs=[probe_obj]
+touch_objs=[probe_obj,buttons_obj]
 geni_i2c_obj=touch_dir/'GeniI2c.o';c_compile(ROOT/'kits/tb128fu/GeniI2c.c',geni_i2c_obj);touch_objs.append(geni_i2c_obj);touch_objs.append(battery_late)
 for c_source in (ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'kits/tb128fu/HimaxProtocol.c',firmware_c):
     c_obj=touch_dir/(c_source.stem+'.o');c_compile(c_source,c_obj);touch_objs.append(c_obj)
@@ -382,7 +387,7 @@ sources=[ROOT/'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',ROOT/'drivers/Gop
          ROOT/'drivers/ShengHidInput/NativeHidInput.cpp',ROOT/'scripts/build-sheng-hid-input.py',probe_source,
          ROOT/'kits/tb128fu/TouchBoard.h',ROOT/'kits/tb128fu/HimaxProtocol.c',ROOT/'kits/tb128fu/HimaxProtocol.h',
          ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'drivers/QcomGeniSpi/GeniSpi.h',firmware,gpu_source,rpm_source,zap,sqe,
-         battery_source,ROOT/'kits/tb128fu/GeniI2c.c',ROOT/'kits/tb128fu/GeniI2c.h']
+         battery_source,ROOT/'kits/tb128fu/GeniI2c.c',ROOT/'kits/tb128fu/GeniI2c.h',buttons_source]
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeGOPPresenter'],text=True),end='')
 gop=ROOT/'build/native-gop-presenter';gop_late=gop/'NativeGOPPresenter.late.o'
 run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func','--globalize-symbol=__GLOBAL__sub_I_NativeGOPPresenter.cpp',

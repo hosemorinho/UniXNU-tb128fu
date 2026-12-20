@@ -134,9 +134,9 @@ volatile uint64_t native_adreno_wait_outer[4];
 volatile uint64_t native_gop_wait_stats[7];
 volatile uint64_t native_gpu_idle_sleeps;
 volatile uint64_t native_gpu_idle_spins;
-/* NativeHidInput 28f9b46 registers its button callback with a board button driver (power, volume up/down). This board has none
- * yet; the kernel is linked statically, where an undefined weak reference does not link. */
-void native_buttons_set_sink(void (*a)(void *, uint32_t), void *b) { (void)a;(void)b; }
+/* NativeHidInput 28f9b46 registers its button callback with a board button driver (power, volume up/down). The real driver
+ * is ButtonsProbe.cpp; this weak fallback keeps the static link happy if that file is absent. */
+__attribute__((weak)) void native_buttons_set_sink(void (*a)(void *, uint32_t), void *b) { (void)a;(void)b; }
 volatile uint32_t native_touch_edge_stats[4];
 volatile int32_t native_touch_extent[4];
 volatile uint32_t native_touch_stroke_count;
