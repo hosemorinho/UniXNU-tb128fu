@@ -281,6 +281,16 @@ run(keystore_cmd,cwd=r['directory'])
 hid_source=ROOT/'kits/tb128fu/HidInputProbe.cpp'
 hid_obj=OUT/'HidInputProbe.o'
 run([str(hid_source) if str(arg)==str(source) else str(hid_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd],cwd=r['directory'])
+# The battery (NativeBattery.cpp): the TI bq27541 gauge on QUP SE1 I2C, read through the generic GENI I2C driver in
+# GeniI2c.c (sheng) and published as an IOPMPowerSource. The static initializer section is staged like the display's.
+battery_source=ROOT/'kits/tb128fu/NativeBattery.cpp';battery_obj=OUT/'NativeBattery.o'
+run([str(battery_source) if str(arg)==str(source) else str(battery_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+    +['-I',str(ROOT/'kits/tb128fu')],cwd=r['directory'])
+battery_late=OUT/'NativeBattery.late.o'
+run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func','--globalize-symbol=__GLOBAL__sub_I_NativeBattery.cpp',
+     battery_obj,battery_late])
+require(code(battery_obj.read_bytes(),macho(battery_obj.read_bytes()))==
+        code(battery_late.read_bytes(),macho(battery_late.read_bytes())),'Owned battery instructions unchanged by late init staging')
 touch_source=ROOT/'kits/tb128fu/TouchState.cpp'
 touch_obj=OUT/'TouchState.o'
 run([str(touch_source) if str(arg)==str(source) else str(touch_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd],cwd=r['directory'])
@@ -313,6 +323,7 @@ def c_compile(c_source,c_obj):
         j+=1
     run(out+['-Wall','-Wextra','-Werror']+touch_includes,cwd=c_record['directory'])
 touch_objs=[probe_obj]
+geni_i2c_obj=touch_dir/'GeniI2c.o';c_compile(ROOT/'kits/tb128fu/GeniI2c.c',geni_i2c_obj);touch_objs.append(geni_i2c_obj);touch_objs.append(battery_late)
 for c_source in (ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'kits/tb128fu/HimaxProtocol.c',firmware_c):
     c_obj=touch_dir/(c_source.stem+'.o');c_compile(c_source,c_obj);touch_objs.append(c_obj)
 # The Adreno 610 bring-up probe (GpuProbe.cpp, tb128fu-gpu=<stage>) with the kernel's C++ flags, and its zap shader: the
@@ -370,7 +381,8 @@ sources=[ROOT/'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',ROOT/'drivers/Gop
          keystore_source,ROOT/'drivers/AppleKeyStoreState/NativeKeyStoreEvents.cpp',hid_source,touch_source,
          ROOT/'drivers/ShengHidInput/NativeHidInput.cpp',ROOT/'scripts/build-sheng-hid-input.py',probe_source,
          ROOT/'kits/tb128fu/TouchBoard.h',ROOT/'kits/tb128fu/HimaxProtocol.c',ROOT/'kits/tb128fu/HimaxProtocol.h',
-         ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'drivers/QcomGeniSpi/GeniSpi.h',firmware,gpu_source,rpm_source,zap,sqe]
+         ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'drivers/QcomGeniSpi/GeniSpi.h',firmware,gpu_source,rpm_source,zap,sqe,
+         battery_source,ROOT/'kits/tb128fu/GeniI2c.c',ROOT/'kits/tb128fu/GeniI2c.h']
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeGOPPresenter'],text=True),end='')
 gop=ROOT/'build/native-gop-presenter';gop_late=gop/'NativeGOPPresenter.late.o'
 run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func','--globalize-symbol=__GLOBAL__sub_I_NativeGOPPresenter.cpp',
