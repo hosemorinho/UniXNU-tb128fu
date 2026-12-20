@@ -353,7 +353,7 @@ static void battery_thread(void *argument, int result) {
     }
 }
 
-void tb128fu_battery_probe(void) {
+extern "C" void tb128fu_battery_probe(void) {
     static bool started;
     if (started) return;
     unsigned enabled = 1;
