@@ -354,6 +354,19 @@ extern "C" void tb128fu_audio_diag_copy(uint32_t out[8]) {
     out[7] = diag->unknown_count;
 }
 
+extern "C" uint32_t tb128fu_audio_trace_copy(uint32_t entries[][2], uint32_t maxEntries) {
+    if (!gControl || !entries || !maxEntries) return 0;
+    const TbAudioTrace *tr = reinterpret_cast<const TbAudioTrace *>(reinterpret_cast<const uint8_t *>(gControl) + TB_AUDIO_TRACE_OFFSET);
+    uint32_t n = tr->count;
+    if (n > TB_AUDIO_TRACE_SLOTS) n = TB_AUDIO_TRACE_SLOTS;
+    if (n > maxEntries) n = maxEntries;
+    for (uint32_t i = 0; i < n; ++i) {
+        entries[i][0] = tr->entry[i][0];
+        entries[i][1] = tr->entry[i][1];
+    }
+    return n;
+}
+
 extern "C" void tb128fu_audio_probe(void) {
     static bool started;
     if (started) return;

@@ -309,9 +309,9 @@ kernel_args = [
 [payload.adt]
 tool = "scripts/make-tb128fu-adt.py"
 chip_id = "207"
-# 4 GiB, the iPad7,1's memory size (sheng, the board that runs iPadOS, owns 0x130000000). The firmware maps the free 0x80000000..0x1c0000000 run as one region. The first
-# boots used 2 GiB: iPadOS reached SpringBoard with 97 processes, but free memory fell to about 5 MiB.
-owned_memory_size = "0x100000000"
+# 4.75 GiB (matching sheng on iPadOS 17.7.11; fits inside the free 5 GiB 0x80000000..0x1c0000000 run with ~183 MiB headroom)
+# so multi-process Metal clients (backboardd, SpringBoard, WidgetRenderer, apps) do not run low on RAM.
+owned_memory_size = "0x130000000"
 root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"   # the OS volume of the same IPSW
 # All eight cores (boot CPU 0 first): 0..3 Cortex-A53 (Kryo Silver), 0x100..0x103 Cortex-A73. ArmCpu starts the
 # others with PSCI CPU_ON under sheng-smp=1; "0" keeps the boot CPU only.

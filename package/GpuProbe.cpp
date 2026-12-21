@@ -1148,7 +1148,7 @@ bool naMetal(Session &s) {
     // without a Metal device (iconservicesagent, and Settings' Accessibility page through MobileIcons; tb128fu-017/034/042). The GPU
     // addon's NativeAdrenoMetal.clients names the same two (make-gpu-addon.py --clients).
     accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal");
-    accelerator->setProperty("NativeSandboxGrantProcess", "backboardd,iconservicesagent,Preferences");
+    accelerator->setProperty("NativeSandboxGrantProcess", "*");
     accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
     // Turnip's options for this board, which replace the plugin's default "sysmem,nocb" (NativeAdrenoMetalPlugin.mm
     // applyBoardTurnipDebug). Turnip reports Vulkan 1.0 on a6xx gen1 (no hardware multiview) and metal2vulkan needs 1.2: noconform

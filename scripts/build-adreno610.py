@@ -17,7 +17,32 @@ driver = ROOT / 'drivers/Adreno610'
 sources = sorted((ROOT / 'kits/ArmSmmu4K').glob('ArmSmmu4K*.c')) + [ROOT / 'kits/AdrenoPM4/AdrenoPM4.c']
 # The GPU half of NativeAdreno. Left out: the GMU and its platform nodes, the HFI firmware path, the service that starts
 # them (NativeAdrenoService.cpp) and its board glue, and the accelerator (built staged by build-adreno740-accelerator.py).
-sources += [driver / (name + '.cpp') for name in (
+# Stage a patched NativeAdrenoPublish.cpp expanding simultaneous Metal client slots from 4 to 9
+# (1 x 640 MiB for backboardd + 8 x 168 MiB for SpringBoard/Widgets/PosterBoard/iconservicesagent/apps)
+# inside the existing 2 GiB SMMU aperture (0x04000000..0x80000000) without modifying the Adreno610 submodule.
+publish_src = (driver / 'NativeAdrenoPublish.cpp').read_text()
+publish_replacements = [
+    ('struct NativeAdrenoClientRecord native_adreno_client_log[8];',
+     'struct NativeAdrenoClientRecord native_adreno_client_log[16];'),
+    ('struct NativeAdrenoClientText native_adreno_client_text[4];',
+     'struct NativeAdrenoClientText native_adreno_client_text[8];'),
+    ('enum : unsigned {NativeAdrenoMaxClients=4};\n'
+     'static const struct {uint64_t start,bytes;} kClientWindows[NativeAdrenoMaxClients]={\n'
+     '    {0x20000000ull,0x40000000ull},{0x60000000ull,0x0AAA9000ull},{0x6AAA9000ull,0x0AAA9000ull},{0x75552000ull,0x0AAA9000ull}};',
+     'enum : unsigned {NativeAdrenoMaxClients=9};\n'
+     'static const struct {uint64_t start,bytes;} kClientWindows[NativeAdrenoMaxClients]={\n'
+     '    {0x04000000ull,0x28000000ull},\n'
+     '    {0x2C000000ull,0x0A800000ull},{0x36800000ull,0x0A800000ull},{0x41000000ull,0x0A800000ull},{0x4B800000ull,0x0A800000ull},\n'
+     '    {0x56000000ull,0x0A800000ull},{0x60800000ull,0x0A800000ull},{0x6B000000ull,0x0A800000ull},{0x75800000ull,0x0A800000ull}};'),
+]
+for old, new in publish_replacements:
+    if old not in publish_src:
+        sys.exit('build-adreno610.py: expected snippet missing from NativeAdrenoPublish.cpp: ' + old.splitlines()[0])
+    publish_src = publish_src.replace(old, new, 1)
+staged_publish = out / 'NativeAdrenoPublish.cpp'
+staged_publish.write_text(publish_src)
+
+sources += [staged_publish if name == 'NativeAdrenoPublish' else (driver / (name + '.cpp')) for name in (
     'NativeAdrenoGpuContext', 'NativeAdrenoSmmuContext', 'NativeAdrenoSmmuMemory',
     'NativeAdrenoMemory', 'NativeAdrenoCpu', 'NativeAdrenoVm', 'NativeAdrenoRing', 'NativeAdrenoSubmit', 'NativeAdrenoTimer',
     'NativeAdrenoUserClient', 'NativeAdrenoPublish', 'NativeAdrenoCpInit', 'NativeAdrenoIrq')]

@@ -89,7 +89,10 @@ extern volatile uint64_t native_adreno_reassert_ticks __attribute__((weak_import
 extern volatile uint64_t native_adreno_cache_stats[5] __attribute__((weak_import));
 // NativeAdrenoPublish.cpp: per process name that opened the GPU, and the processes that asked the Metal discovery for its plugin.
 struct native_adreno_client_record {char name[20]; uint32_t opens, refused, closes, slot, peak_mib, last_refusal;};
-extern struct native_adreno_client_record native_adreno_client_log[8] __attribute__((weak_import));
+extern struct native_adreno_client_record native_adreno_client_log[16] __attribute__((weak_import));
+struct native_adreno_client_text {char name[20]; char text[64];};
+extern struct native_adreno_client_text native_adreno_client_text[8] __attribute__((weak_import));
+extern volatile uint32_t native_adreno_mount_fail[4] __attribute__((weak_import));
 struct native_adreno_asker_record {char name[20]; uint32_t reads;};
 extern struct native_adreno_asker_record native_adreno_metal_askers[12] __attribute__((weak_import));
 // The Metal plugin as NativeAdreno saw it (NativeAdrenoPublish.cpp NativeAdrenoMetalDiag, the prefix up to report2) and the newest
@@ -117,6 +120,7 @@ extern volatile int32_t native_backlight_request[4] __attribute__((weak_import))
 extern volatile int32_t native_buttons_stats[8] __attribute__((weak_import));
 extern volatile int32_t native_audio_service[8] __attribute__((weak_import));
 extern void tb128fu_audio_diag_copy(uint32_t out[8]) __attribute__((weak_import));
+extern uint32_t tb128fu_audio_trace_copy(uint32_t entries[][2], uint32_t maxEntries) __attribute__((weak_import));
 // Native 4K code-signature hashes derived from the original 16K ones (patches/xnu/native-4k-signature-hash-cache.patch): files
 // prepared, 16K blocks verified, bytes read, ticks in the reads and in the hashing.
 extern unsigned long cs_native4k_ready_blobs __attribute__((weak_import)), cs_native4k_full_blocks __attribute__((weak_import));
@@ -432,15 +436,29 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   // GPU clients: name opens/refused/closes, live slot (- none), highest GPU address its mappings reached (MiB), last refusal.
   if (&native_adreno_client_log) {
-    char row[400];
+    char row[640];
     size_t used = (size_t)snprintf(row, sizeof row, "[gpu clients]");
-    for (unsigned i = 0; i < 8 && native_adreno_client_log[i].name[0] && used < sizeof row; ++i) {
+    for (unsigned i = 0; i < 16 && native_adreno_client_log[i].name[0] && used + 1 < sizeof row; ++i) {
       const struct native_adreno_client_record *r = &native_adreno_client_log[i];
       char slot[8];
-      if (r->slot < 8) snprintf(slot, sizeof slot, "%u", r->slot); else snprintf(slot, sizeof slot, "-");
-      used += (size_t)snprintf(row + used, sizeof row - used, " %.19s %u/%u/%u s%s %uM r%x", r->name, r->opens, r->refused, r->closes, slot,
-                               r->peak_mib, r->last_refusal);
+      if (r->slot < 16) snprintf(slot, sizeof slot, "%u", r->slot); else snprintf(slot, sizeof slot, "-");
+      const int w = snprintf(row + used, sizeof row - used, " %.19s %u/%u/%u s%s %uM r%x", r->name, r->opens, r->refused, r->closes, slot,
+                             r->peak_mib, r->last_refusal);
+      if (w > 0) used += (size_t)w < sizeof row - used ? (size_t)w : sizeof row - used - 1;
     }
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&native_adreno_client_text) {
+    for (unsigned i = 0; i < 8 && native_adreno_client_text[i].name[0]; ++i) {
+      char row[120];
+      snprintf(row, sizeof row, "[gpu client-msg] %.19s: %.63s", native_adreno_client_text[i].name, native_adreno_client_text[i].text);
+      at = put(out, at, cap, row, sizeof row);
+    }
+  }
+  if (&native_adreno_mount_fail && native_adreno_mount_fail[3]) {
+    char row[120];
+    snprintf(row, sizeof row, "[gpu mount-fail] why=%u status=%x slot=%u total=%u",
+             native_adreno_mount_fail[0], native_adreno_mount_fail[1], native_adreno_mount_fail[2], native_adreno_mount_fail[3]);
     at = put(out, at, cap, row, sizeof row);
   }
   if (&native_adreno_metal_askers) {
@@ -489,6 +507,27 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_audio_service[0], native_audio_service[1], native_audio_service[2], native_audio_service[3],
              native_audio_service[5], d[0], d[1], d[2], d[3], d[4], d[5], (int32_t)d[6], d[7]);
     at = put(out, at, cap, row, sizeof row);
+    if (&tb128fu_audio_trace_copy) {
+      uint32_t tr[64][2];
+      const uint32_t tn = tb128fu_audio_trace_copy(tr, 64u);
+      if (tn) {
+        size_t pos = (size_t)snprintf(row, sizeof row, "[audio-trace] n=%u", tn);
+        for (uint32_t i = 0; i < tn && pos + 20 < sizeof row; ++i) {
+          const uint32_t sel = tr[i][0], info = tr[i][1];
+          const uint32_t obj = info >> 24, kind = info & 0xfu;
+          const char sc = (char)((info >> 16) & 0xffu);
+          if (kind & 8u) {
+            pos += (size_t)snprintf(row + pos, sizeof row - pos, " T:%x", sel);
+          } else if (kind & 6u) {
+            pos += (size_t)snprintf(row + pos, sizeof row - pos, " %u%c%c%c%c%c:%u", obj,
+                                    (sc >= 32 && sc < 127) ? sc : '?',
+                                    (char)((sel >> 24) & 0xffu), (char)((sel >> 16) & 0xffu),
+                                    (char)((sel >> 8) & 0xffu), (char)(sel & 0xffu), kind);
+          }
+        }
+        at = put(out, at, cap, row, sizeof row);
+      }
+    }
   }
   // The plugin: opens granted/busy/bad/closed, MetalPluginName reads, opens of other types (count/last type), the process that sent
   // marker 1, and its progress markers, oldest first (1 started, 2 symbols, 3 opened, 4xxx a step failed with status xxx).

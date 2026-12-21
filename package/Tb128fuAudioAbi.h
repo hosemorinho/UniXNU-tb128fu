@@ -88,80 +88,18 @@ typedef struct {
     volatile uint32_t unknown_where[TB_AUDIO_DIAG_SLOTS];
 } TbAudioDiag;
 
+#define TB_AUDIO_TRACE_OFFSET 2560u
+#define TB_AUDIO_TRACE_SLOTS 128u
+
+typedef struct {
+    volatile uint32_t count;
+    volatile uint32_t entry[TB_AUDIO_TRACE_SLOTS][2];
+} TbAudioTrace;
+
 #if defined(__cplusplus)
 static_assert(sizeof(TbAudioControl) <= TB_AUDIO_DIAG_OFFSET, "TbAudioControl exceeds 2048 bytes");
-static_assert(TB_AUDIO_DIAG_OFFSET + sizeof(TbAudioDiag) <= 4096u, "TbAudioDiag exceeds control page");
-#endif
-
-#if !defined(KERNEL) && !defined(XNU_KERNEL_PRIVATE)
-#include <math.h>
-
-/* Perceptual 16-step speaker volume curve (-72 dB mute floor to 0 dB unity). */
-#define TB_VOLUME_MIN_DB (-72.0f)
-#define TB_MIC_MIN_DB (-48.0f)
-#define TB_MIC_MAX_DB (12.0f)
-#define TB_MIC_DEFAULT_SCALAR (0.75f)
-
-static const float tb_volume_db_steps[17] = {
-    -72.0f, -40.0f, -35.0f, -30.5f, -26.5f, -22.5f, -19.0f, -16.0f, -13.0f,
-    -10.5f, -8.5f, -6.5f, -5.0f, -3.5f, -2.0f, -1.0f, 0.0f,
-};
-
-static inline float tb_volume_to_db(float v) {
-    if (!isfinite(v) || v <= 0.0f) return TB_VOLUME_MIN_DB;
-    if (v >= 1.0f) return 0.0f;
-    const float step = v * 16.0f;
-    const unsigned lower = (unsigned)step;
-    return tb_volume_db_steps[lower] +
-           (tb_volume_db_steps[lower + 1] - tb_volume_db_steps[lower]) * (step - (float)lower);
-}
-
-static inline float tb_volume_to_scalar(float db) {
-    if (!isfinite(db) || db <= TB_VOLUME_MIN_DB) return 0.0f;
-    if (db >= 0.0f) return 1.0f;
-    for (unsigned upper = 1; upper < 17; ++upper) {
-        if (db <= tb_volume_db_steps[upper]) {
-            return ((float)(upper - 1) +
-                    (db - tb_volume_db_steps[upper - 1]) /
-                        (tb_volume_db_steps[upper] - tb_volume_db_steps[upper - 1])) /
-                   16.0f;
-        }
-    }
-    return 1.0f;
-}
-
-static inline float tb_mic_to_db(float scalar) {
-    if (!isfinite(scalar) || scalar <= 0.0f) return TB_MIC_MIN_DB;
-    if (scalar >= 1.0f) return TB_MIC_MAX_DB;
-    return TB_MIC_MIN_DB + scalar * (TB_MIC_MAX_DB - TB_MIC_MIN_DB);
-}
-
-static inline float tb_mic_to_scalar(float db) {
-    if (!isfinite(db) || db <= TB_MIC_MIN_DB) return 0.0f;
-    if (db >= TB_MIC_MAX_DB) return 1.0f;
-    return (db - TB_MIC_MIN_DB) / (TB_MIC_MAX_DB - TB_MIC_MIN_DB);
-}
-
-static inline uint32_t tb_audio_hash(uint32_t x) {
-    x ^= x >> 16;
-    x *= 0x7feb352du;
-    x ^= x >> 15;
-    x *= 0x846ca68bu;
-    return x ^ (x >> 16);
-}
-
-static inline int16_t tb_audio_quantize(float mixed, uint32_t seed, int dither) {
-    if (!isfinite(mixed)) return 0;
-    float scaled = mixed * 32767.0f;
-    if (dither) {
-        scaled += ((float)(tb_audio_hash(seed) & 65535u) -
-                   (float)(tb_audio_hash(seed ^ 0xa3c59ac3u) & 65535u)) /
-                  65536.0f;
-    }
-    if (scaled >= 32767.0f) return 32767;
-    if (scaled <= -32768.0f) return -32768;
-    return (int16_t)(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
-}
+static_assert(TB_AUDIO_DIAG_OFFSET + sizeof(TbAudioDiag) <= TB_AUDIO_TRACE_OFFSET, "TbAudioDiag overlaps TbAudioTrace");
+static_assert(TB_AUDIO_TRACE_OFFSET + sizeof(TbAudioTrace) <= 4096u, "TbAudioTrace exceeds control page");
 #endif
 
 #endif
