@@ -296,6 +296,24 @@ require(code(battery_obj.read_bytes(),macho(battery_obj.read_bytes()))==
 buttons_source=ROOT/'kits/tb128fu/ButtonsProbe.cpp';buttons_obj=OUT/'ButtonsProbe.o'
 run([str(buttons_source) if str(arg)==str(source) else str(buttons_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
     +['-I',str(ROOT/'kits/tb128fu')],cwd=r['directory'])
+# The panel backlight (Tb128fuBacklight.cpp): SGM37604A on QUP SE2 I2C, impersonating AppleARMBacklight for CoreBrightness.
+backlight_source=ROOT/'kits/tb128fu/Tb128fuBacklight.cpp';backlight_obj=OUT/'Tb128fuBacklight.o'
+run([str(backlight_source) if str(arg)==str(source) else str(backlight_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+    +['-I',str(ROOT/'kits/tb128fu')],cwd=r['directory'])
+backlight_late=OUT/'Tb128fuBacklight.late.o'
+run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func','--globalize-symbol=__GLOBAL__sub_I_Tb128fuBacklight.cpp',
+     backlight_obj,backlight_late])
+require(code(backlight_obj.read_bytes(),macho(backlight_obj.read_bytes()))==
+        code(backlight_late.read_bytes(),macho(backlight_late.read_bytes())),'Owned backlight instructions unchanged by late init staging')
+# The kernel audio service (Tb128fuAudioService.cpp): shared control page and sample rings for the CoreAudio HAL plug-in.
+audio_source=ROOT/'kits/tb128fu/Tb128fuAudioService.cpp';audio_obj=OUT/'Tb128fuAudioService.o'
+run([str(audio_source) if str(arg)==str(source) else str(audio_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+    +['-I',str(ROOT/'kits/tb128fu')],cwd=r['directory'])
+audio_late=OUT/'Tb128fuAudioService.late.o'
+run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func','--globalize-symbol=__GLOBAL__sub_I_Tb128fuAudioService.cpp',
+     audio_obj,audio_late])
+require(code(audio_obj.read_bytes(),macho(audio_obj.read_bytes()))==
+        code(audio_late.read_bytes(),macho(audio_late.read_bytes())),'Owned audio instructions unchanged by late init staging')
 touch_source=ROOT/'kits/tb128fu/TouchState.cpp'
 touch_obj=OUT/'TouchState.o'
 run([str(touch_source) if str(arg)==str(source) else str(touch_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd],cwd=r['directory'])
@@ -328,7 +346,7 @@ def c_compile(c_source,c_obj):
         j+=1
     run(out+['-Wall','-Wextra','-Werror']+touch_includes,cwd=c_record['directory'])
 touch_objs=[probe_obj,buttons_obj]
-geni_i2c_obj=touch_dir/'GeniI2c.o';c_compile(ROOT/'kits/tb128fu/GeniI2c.c',geni_i2c_obj);touch_objs.append(geni_i2c_obj);touch_objs.append(battery_late)
+geni_i2c_obj=touch_dir/'GeniI2c.o';c_compile(ROOT/'kits/tb128fu/GeniI2c.c',geni_i2c_obj);touch_objs.append(geni_i2c_obj);touch_objs.extend([battery_late,backlight_late,audio_late])
 for c_source in (ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'kits/tb128fu/HimaxProtocol.c',firmware_c):
     c_obj=touch_dir/(c_source.stem+'.o');c_compile(c_source,c_obj);touch_objs.append(c_obj)
 # The Adreno 610 bring-up probe (GpuProbe.cpp, tb128fu-gpu=<stage>) with the kernel's C++ flags, and its zap shader: the
@@ -387,7 +405,8 @@ sources=[ROOT/'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',ROOT/'drivers/Gop
          ROOT/'drivers/ShengHidInput/NativeHidInput.cpp',ROOT/'scripts/build-sheng-hid-input.py',probe_source,
          ROOT/'kits/tb128fu/TouchBoard.h',ROOT/'kits/tb128fu/HimaxProtocol.c',ROOT/'kits/tb128fu/HimaxProtocol.h',
          ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'drivers/QcomGeniSpi/GeniSpi.h',firmware,gpu_source,rpm_source,zap,sqe,
-         battery_source,ROOT/'kits/tb128fu/GeniI2c.c',ROOT/'kits/tb128fu/GeniI2c.h',buttons_source]
+         battery_source,ROOT/'kits/tb128fu/GeniI2c.c',ROOT/'kits/tb128fu/GeniI2c.h',buttons_source,
+         backlight_source,audio_source,ROOT/'kits/tb128fu/Tb128fuAudioAbi.h']
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeGOPPresenter'],text=True),end='')
 gop=ROOT/'build/native-gop-presenter';gop_late=gop/'NativeGOPPresenter.late.o'
 run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func','--globalize-symbol=__GLOBAL__sub_I_NativeGOPPresenter.cpp',

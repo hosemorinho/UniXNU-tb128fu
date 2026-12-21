@@ -5,7 +5,9 @@
 //   PON RESIN_N_SET  (PON_RT_STS 0x10 bit 1) = volume down -> report 2 bit 3 (0x8)
 //   PMIC GPIO5 (PPID 0xc4, PMIC_MPP_REG_RT_STS 0x10 bit 0, active low) = volume up -> report 2 bit 2 (0x4)
 // The SPMI v5 arbiter layout and PON status come from BootResetCore.h / vendor qpnp-power-on.c and pinctrl-spmi-gpio.c.
+#include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/thread.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
@@ -15,6 +17,10 @@
 extern "C" {
 uint64_t ml_io_map(uint64_t phys_addr, uint64_t size);
 void IOSleep(unsigned milliseconds);
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+// [0] ready, [1] state changes, [2] current mask, [3] last pon_rt_sts, [4] last gpio5_rt_sts,
+// [5] SPMI read errors, [6] power-key wake user-activity nudges, [7] sink attached.
+volatile int32_t native_buttons_stats[8];
 }
 
 #define TB_BUTTONS_SPMI_CORE 0x1c40000ULL
@@ -25,7 +31,7 @@ void IOSleep(unsigned milliseconds);
 #define TB_BUTTONS_PON_PPID 0x008u
 #define TB_BUTTONS_GPIO_PPID 0xc4u
 #define TB_BUTTONS_RT_STS 0x10u
-#define TB_BUTTONS_POLL_MS 20u
+#define TB_BUTTONS_POLL_MS 10u
 
 static volatile uint32_t *gCore, *gCnfg, *gPon, *gGpio;
 static uintptr_t gSink, gSinkContext;
@@ -71,7 +77,7 @@ static bool map_buttons(void) {
     return gPon && gGpio;
 }
 
-static bool read_buttons(uint32_t *mask) {
+static bool read_buttons(uint32_t *mask, uint8_t *pon_out, uint8_t *gpio_out) {
     uint8_t pon = 0, gpio = 0;
     if (br_read8(gPon, TB_BUTTONS_RT_STS, &pon) || br_read8(gGpio, TB_BUTTONS_RT_STS, &gpio)) return false;
     uint32_t m = 0;
@@ -79,29 +85,41 @@ static bool read_buttons(uint32_t *mask) {
     if (pon & 0x2u) m |= 0x8u;                 // RESIN_N_SET -> volume down
     if (!(gpio & 0x1u)) m |= 0x4u;             // PMIC GPIO5 active low -> volume up
     *mask = m;
+    *pon_out = pon;
+    *gpio_out = gpio;
     return true;
 }
 
 extern "C" void native_buttons_set_sink(void (*sink)(void *, uint32_t), void *context) {
+    __atomic_store_n(&gSink, (uintptr_t)0, __ATOMIC_RELEASE);
     __atomic_store_n(&gSinkContext, (uintptr_t)context, __ATOMIC_RELEASE);
     __atomic_store_n(&gSink, (uintptr_t)sink, __ATOMIC_RELEASE);
+    native_buttons_stats[7] = sink ? 1 : 0;
 }
 
 static void buttons_thread(void *argument, int result) {
     (void)argument;
     (void)result;
     if (!map_buttons()) {
+        native_buttons_stats[0] = -1;
         IOLog("tb128fu buttons: SPMI arbiter/PON/GPIO5 map failed\n");
         return;
     }
+    native_buttons_stats[0] = 1;
     IOLog("tb128fu buttons: PON ppid %x and PMIC GPIO5 ppid %x ready\n", TB_BUTTONS_PON_PPID, TB_BUTTONS_GPIO_PPID);
     uint32_t raw = 0, stable = 0, last_sent = ~0u;
+    uint8_t last_pon = 0, last_gpio = 0;
     unsigned stable_count = 0;
     bool have_raw = false, failure_logged = false;
     uintptr_t last_sink = 0, last_context = 0;
     for (;;) {
         uint32_t mask = 0;
-        if (read_buttons(&mask)) {
+        uint8_t pon = 0, gpio = 0;
+        if (read_buttons(&mask, &pon, &gpio)) {
+            last_pon = pon;
+            last_gpio = gpio;
+            native_buttons_stats[3] = (int32_t)pon;
+            native_buttons_stats[4] = (int32_t)gpio;
             if (have_raw && mask == raw) {
                 if (stable_count < 100u) ++stable_count;
             } else {
@@ -109,17 +127,31 @@ static void buttons_thread(void *argument, int result) {
                 stable_count = 0;
                 have_raw = true;
             }
-            if (stable_count >= 2u) stable = raw;
+            // Two consecutive matching 10 ms polls (~10-20 ms debounce), matching pipa-Buttons.c.
+            if (stable_count >= 1u) stable = raw;
             failure_logged = false;
-        } else if (!failure_logged) {
-            failure_logged = true;
-            IOLog("tb128fu buttons: SPMI read failed\n");
+        } else {
+            native_buttons_stats[5] = native_buttons_stats[5] + 1;
+            if (!failure_logged) {
+                failure_logged = true;
+                IOLog("tb128fu buttons: SPMI read failed\n");
+            }
         }
         const uintptr_t sink = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
         const uintptr_t context = __atomic_load_n(&gSinkContext, __ATOMIC_ACQUIRE);
         if (sink && (sink != last_sink || context != last_context || stable != last_sent)) {
+            const bool powerPressed = (stable & 0x2u) != 0u && (last_sent == ~0u || (last_sent & 0x2u) == 0u);
+            if (powerPressed && &native_legacy_panel_off &&
+                __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u) {
+                if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
+                    root->requestUserActive(root, "tb128fu power key");
+                    native_buttons_stats[6] = native_buttons_stats[6] + 1;
+                }
+            }
             ((void (*)(void *, uint32_t))sink)((void *)context, stable);
-            IOLog("tb128fu buttons: mask %x\n", stable);
+            native_buttons_stats[1] = native_buttons_stats[1] + 1;
+            native_buttons_stats[2] = (int32_t)stable;
+            IOLog("tb128fu buttons: mask %x (pon=%02x gpio5=%02x)\n", stable, last_pon, last_gpio);
             last_sink = sink;
             last_context = context;
             last_sent = stable;

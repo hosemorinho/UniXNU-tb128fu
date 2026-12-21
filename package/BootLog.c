@@ -110,7 +110,13 @@ extern volatile int native_gpu_addon_files __attribute__((weak_import)), native_
     native_gpu_addon_error __attribute__((weak_import));
 extern volatile int native_gpu_addon_stage __attribute__((weak_import)), native_gpu_addon_status __attribute__((weak_import)),
     native_gpu_addon2_stage __attribute__((weak_import)), native_gpu_addon2_status __attribute__((weak_import)),
-    native_gpu_addon3_stage __attribute__((weak_import)), native_gpu_addon3_status __attribute__((weak_import));
+    native_gpu_addon3_stage __attribute__((weak_import)), native_gpu_addon3_status __attribute__((weak_import)),
+    native_gpu_addon4_stage __attribute__((weak_import)), native_gpu_addon4_status __attribute__((weak_import));
+extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
+extern volatile int32_t native_backlight_request[4] __attribute__((weak_import));
+extern volatile int32_t native_buttons_stats[8] __attribute__((weak_import));
+extern volatile int32_t native_audio_service[8] __attribute__((weak_import));
+extern void tb128fu_audio_diag_copy(uint32_t out[8]) __attribute__((weak_import));
 // Native 4K code-signature hashes derived from the original 16K ones (patches/xnu/native-4k-signature-hash-cache.patch): files
 // prepared, 16K blocks verified, bytes read, ticks in the reads and in the hashing.
 extern unsigned long cs_native4k_ready_blobs __attribute__((weak_import)), cs_native4k_full_blocks __attribute__((weak_import));
@@ -447,11 +453,41 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   // The GPU addon: files in the payload's addon, written to Data, already there unchanged, failed, first error; the three overlay
   // mounts as stage.status (5 = mounted and our own file visible).
   if (&native_gpu_addon_files) {
-    char row[200];
-    snprintf(row, sizeof row, "[gpu addon] files=%d written=%d same=%d failed=%d error=%d | mounts %d.%x %d.%x %d.%x",
+    char row[220];
+    snprintf(row, sizeof row, "[gpu addon] files=%d written=%d same=%d failed=%d error=%d | mounts %d.%x %d.%x %d.%x %d.%x",
              native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_same, native_gpu_addon_failed, native_gpu_addon_error,
              native_gpu_addon_stage, (unsigned)native_gpu_addon_status, native_gpu_addon2_stage, (unsigned)native_gpu_addon2_status,
-             native_gpu_addon3_stage, (unsigned)native_gpu_addon3_status);
+             native_gpu_addon3_stage, (unsigned)native_gpu_addon3_status,
+             &native_gpu_addon4_stage ? native_gpu_addon4_stage : 0,
+             &native_gpu_addon4_status ? (unsigned)native_gpu_addon4_status : 0u);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&native_backlight_stats && native_backlight_stats[0]) {
+    char row[220];
+    snprintf(row, sizeof row, "[backlight] st=%d req=%d lvl=%d init=%d r1011=%04x id=%06x en=%d(off=%d/on=%d) disp_off=%d err=%d/%x xfer=%d last=%d/%dms",
+             native_backlight_stats[0], native_backlight_stats[1], native_backlight_stats[2], native_backlight_stats[3],
+             (unsigned)native_backlight_stats[4] & 0xffffu, (unsigned)native_backlight_stats[8] & 0xffffffu,
+             native_backlight_stats[12], native_backlight_stats[10], native_backlight_stats[11], native_backlight_stats[14],
+             native_backlight_stats[5], (unsigned)native_backlight_stats[6], native_backlight_stats[15],
+             &native_backlight_request ? native_backlight_request[0] : 0,
+             &native_backlight_request ? native_backlight_request[1] : 0);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&native_buttons_stats && native_buttons_stats[0]) {
+    char row[140];
+    snprintf(row, sizeof row, "[buttons] st=%d chg=%d mask=%x pon=%02x gpio5=%02x err=%d wake=%d sink=%d",
+             native_buttons_stats[0], native_buttons_stats[1], (unsigned)native_buttons_stats[2],
+             (unsigned)native_buttons_stats[3] & 0xffu, (unsigned)native_buttons_stats[4] & 0xffu,
+             native_buttons_stats[5], native_buttons_stats[6], native_buttons_stats[7]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&native_audio_service && native_audio_service[0]) {
+    uint32_t d[8] = {0};
+    if (&tb128fu_audio_diag_copy) tb128fu_audio_diag_copy(d);
+    char row[220];
+    snprintf(row, sizeof row, "[audio] st=%d open=%d close=%d req=%d maps=%d | loads=%u vol=%u sets=%u muted=%u wr=%u clk=%u(%d) unk=%u",
+             native_audio_service[0], native_audio_service[1], native_audio_service[2], native_audio_service[3],
+             native_audio_service[5], d[0], d[1], d[2], d[3], d[4], d[5], (int32_t)d[6], d[7]);
     at = put(out, at, cap, row, sizeof row);
   }
   // The plugin: opens granted/busy/bad/closed, MetalPluginName reads, opens of other types (count/last type), the process that sent

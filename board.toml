@@ -271,7 +271,7 @@ kernel_args = [
   # The touch controller (package/TouchProbe.cpp: Himax HX83102E on QUP SE0 SPI, the firmware loaded from the kernel): every
   # stage up to reading reports and publishing them to NativeHidInput. Bits 8 and up: scripted home screen strokes once frames flow,
   # for runs nobody watches (10245 = stage 5 and 40 strokes, about 72 s; 5 = none).
-  "tb128fu-touch=10245",
+  "tb128fu-touch=5",
   # Ask both CPU frequency domains for their top level (CpuFreq.c).
   "tb128fu-cpufreq=1",
   # The display as on UniXNU-qemu: IOMobileGraphicsFamily loaded from bsd_init, NativeLegacyDisplay on the firmware frame
@@ -300,7 +300,7 @@ kernel_args = [
   # PSCI SYSTEM_RESET restarts into fastboot (package/BootReset.c; its read-only probe passed on 2026-10-22). At full CPU
   # speed (tb128fu-013) launchd starts at 72 s and the process count settles near 180 by 115 s; the first frame comes at about
   # 130 s, so 420 s leaves several minutes of the UI for touch tests.
-  "sheng-autoreset=420",
+  "sheng-autoreset=3600",
   # The tablet has no backend for AppleARMWatchdogTimer: watchdogd trapped (brk #1 after an IOKit call) about
   # 5 minutes into the first 4 GiB boot, and its exit is fatal. As on sheng, launchd is told not to start it.
   "sheng-disable-watchdogd=1",

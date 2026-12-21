@@ -386,6 +386,8 @@ void publish(unsigned count, const hx_point *p) {
 }
 }  // namespace
 
+extern "C" volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+
 static void touchThread(void *, wait_result_t) {
     Session *s = static_cast<Session *>(IOMallocType(Session));
     if (!s) {fail(0, -12); return;}
@@ -434,6 +436,15 @@ static void touchThread(void *, wait_result_t) {
         // every 100 ms without an edge shows whether the line is quiet or the latch does not work.
         unsigned tick = 0, rowTick = 0, lastCount = 0;
         for (;;) {
+            if (&native_legacy_panel_off && __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u) {
+                if (lastCount != 0u) {
+                    native_touch_contacts = 0;
+                    publish(0, nullptr);
+                    lastCount = 0;
+                }
+                IOSleep(50);
+                continue;
+            }
             native_touch_loop_step = 1;
             bool edge = (rd32(s->tlmmIrq.va, kIntrStatus) & 1) != 0;
             bool low = (rd32(s->tlmmIrq.va, 4) & TB_GPIO_IN) == 0;

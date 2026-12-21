@@ -227,6 +227,9 @@ extern "C" unsigned native_legacy_prepare_report(char *out,unsigned cap) {
         (unsigned long long)(native_legacy_prepare_wait_us/1000),vsyncHz,(unsigned long long)vsyncEvents[1],(unsigned long long)vsyncEvents[0],
         (unsigned long long)vsyncEvents[2],(unsigned long long)vsyncEvents[3],(unsigned long long)vsyncEvents[4],(unsigned long long)vsyncEvents[5]);
 }
+// 1 while the compositor has blanked the panel (reason=5), 0 once a normal surface swap (reason=0) arrives.
+volatile uint32_t native_legacy_panel_off;
+extern void tb128fu_backlight_display(bool on) __attribute__((weak_import));
 void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const void *request,const void *surface) {
     if(accepted)native_legacy_swap_stage(0);
     if(accepted)native_legacy_swap_accepted_count=native_legacy_swap_accepted_count+1;
@@ -235,6 +238,15 @@ void native_legacy_swap_validation_observed(bool accepted,unsigned reason,const 
     native_legacy_swap_validation_result=accepted;native_legacy_swap_validation_reason=reason;
     native_legacy_swap_request=(uintptr_t)request;native_legacy_swap_surface=(uintptr_t)surface;
     native_legacy_swap_validation_checkpoint(accepted,reason,request,surface);
+    if(accepted) {
+        if(reason==5u) {
+            __atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);
+            if(tb128fu_backlight_display)tb128fu_backlight_display(false);
+        } else if(reason==0u) {
+            __atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);
+            if(tb128fu_backlight_display)tb128fu_backlight_display(true);
+        }
+    }
 }
 // Time of the pixel copy into the scanout buffer (counter ticks): swaps completed, last/maximum/sum, for the banner.
 volatile uint64_t native_legacy_copy_n,native_legacy_copy_last,native_legacy_copy_max,native_legacy_copy_sum,native_legacy_copy_bytes_last,native_legacy_copy_bytes_sum;
@@ -487,6 +499,8 @@ extern void tb128fu_gpu_probe(void);
 extern void tb128fu_usb_probe(void);
 extern "C" void tb128fu_battery_probe(void);
 extern "C" void tb128fu_buttons_probe(void);
+extern "C" void tb128fu_backlight_probe(void);
+extern "C" void tb128fu_audio_probe(void);
 // TB128FU: sheng's CPU frequency and GPU power probes drive sheng hardware and are not in this board's archive; the touch and
 // GPU probes are this board's own (TouchProbe.cpp, Himax HX83102E, tb128fu-touch=<stage>; GpuProbe.cpp, Adreno 610,
 // tb128fu-gpu=<stage>; both default off), and so is the USB log channel (UsbLog.cpp, its stage in the source).
@@ -498,6 +512,8 @@ void native_legacy_display_late_probe(void) {
     tb128fu_usb_probe();
     tb128fu_battery_probe();
     tb128fu_buttons_probe();
+    tb128fu_backlight_probe();
+    tb128fu_audio_probe();
     IOService *display=pendingLegacyDisplay;if(!display)return;pendingLegacyDisplay=nullptr;
     native_legacy_surface_status=OSKextLoadKextWithIdentifier("com.apple.iokit.IOSurface");
     OSDictionary *matching=IOService::nameMatching("IOCoreSurfaceRoot");

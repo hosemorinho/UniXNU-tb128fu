@@ -84,7 +84,7 @@ static void enable_i2c(void) {
     if (!map_registers()) return;
     gGccVote[0] |= 1u;                      // GPLL0 enable (0x79000)
     for (unsigned i = 0; i < 2000 && !(gGccLow[0] & (1u << 31)); ++i) IOSleep(1);
-    gGccVote[3] |= 0xfc0u;                  // 0x7900c bits 6..11: wrapper AHB/core, SE0 and SE1
+    gGccVote[3] |= 0x1fc0u;                 // 0x7900c bits 6..12: wrapper AHB/core, SE0, SE1 and SE2
     for (unsigned i = 0; i < 2000 && (gGccQup[0x274 / 4] & 0x80000000u); ++i) IOSleep(1);
     for (unsigned i = 0; i < 2000 && (gGccQup[0x00c / 4] & 0x80000000u); ++i) IOSleep(1);
     for (unsigned i = 0; i < 2000 && (gGccQup[0x004 / 4] & 0x80000000u); ++i) IOSleep(1);
