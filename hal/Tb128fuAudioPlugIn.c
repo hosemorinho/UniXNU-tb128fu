@@ -685,7 +685,18 @@ static void probeRouteOnce(void) {
     }
     traceTag(0x50445600u /* 'PDV\0' */ | (uint32_t)((ndevs < 10 ? '0' + ndevs : '+')), (ours && ours != kAudioObjectUnknown) ? 1u : 0u, hog, vold ? 0 : 1);
     traceTag(0x50504300u /* 'PPC\0' */ | (uint32_t)((conn < 10 ? '0' + conn : '+')), active, hasPtbo ? 'T' : 't', (vcspR || !vcsp) ? 1 : 0);
-    traceTag(0x50564300u /* 'PVC\0' */ | (uint32_t)((vcsp & 0xffu)), (vad && vad != kAudioObjectUnknown) ? (vcsp ? 1u : 0u) : 9u, vcspR ? 'E' : 'O', vcspR ? 1 : 0);
+    traceTag(0x50564300u /* 'PVC\0' */ | (uint32_t)('0' + (vcsp ? 1u : 0u)), (vad && vad != kAudioObjectUnknown) ? (vcsp & 0xffu) : 9u, vcspR ? 'E' : 'O', vcspR ? 1 : 0);
+    if (va && va != kAudioObjectUnknown) {
+        UInt32 rctx = 0, inpm = 0;
+        size = sizeof rctx;
+        const AudioObjectPropertyAddress rctxA = {0x72637478u /* 'rctx' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        const OSStatus rr = halGetFn(va, &rctxA, 0, NULL, &size, &rctx);
+        size = sizeof inpm;
+        const AudioObjectPropertyAddress inpmA = {0x696e706du /* 'inpm' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        const OSStatus ri = halGetFn(va, &inpmA, 0, NULL, &size, &inpm);
+        traceTag(0x50524300u /* 'PRC\0' */ | (uint32_t)('0' + (rctx ? 1u : 0u)), rctx & 0xffu, rr ? 'E' : 'O', rr ? 1 : 0);
+        traceTag(0x50494d00u /* 'PIM\0' */ | (uint32_t)('0' + (inpm ? 1u : 0u)), inpm & 0xffu, ri ? 'E' : 'O', ri ? 1 : 0);
+    }
 }
 static void trySrzlRepair(void) {
     if (atomic_load(&gSrzlDone)) { probeRouteOnce(); return; }

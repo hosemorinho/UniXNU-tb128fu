@@ -1161,7 +1161,7 @@ bool naMetal(Session &s) {
     // where the time goes. With the surfaces rendered in place (bridge patch 0010), a round of 40 home screen strokes took 47.4 ms of
     // GPU time per swap in system memory (077) and 45.3 ms in GMEM (076), against 64.0 ms before (071), though a compositor pass's
     // second color attachment, cleared and never stored, costs a full-screen clear in system memory alone.
-    unsigned gmem = 1;
+    unsigned gmem = 0;
     PE_parse_boot_argn("tb128fu-tu-gmem", &gmem, sizeof gmem);
     accelerator->setProperty("NativeTurnipDebug", gmem ? "nocb,noconform" : "nocb,noconform,sysmem");
     // Turnip's printed GPU trace in the render server (NativeAdrenoMetalPlugin.mm applyBoardTurnipDebug): each render pass and command
