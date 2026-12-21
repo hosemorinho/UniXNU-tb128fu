@@ -74,12 +74,20 @@ staged_gpuctx = out / 'NativeAdrenoGpuContext.cpp'
 staged_gpuctx.write_text(gpuctx_src.replace(old_vm_attach, new_vm_attach, 1))
 
 vm_src = (driver / 'NativeAdrenoVm.cpp').read_text()
-old_vm_cap = 'if(!io || !context || !streams || (!lower && !upper) || !capacity || capacity>262144 ||'
-new_vm_cap = 'if(!io || !context || !streams || (!lower && !upper) || !capacity || capacity>524288 ||'
-if old_vm_cap not in vm_src:
-    sys.exit('build-adreno610.py: expected capacity snippet missing from NativeAdrenoVm.cpp')
+vm_replacements = [
+    ('if(!io || !context || !streams || (!lower && !upper) || !capacity || capacity>262144 ||',
+     'if(!io || !context || !streams || (!lower && !upper) || !capacity || capacity>524288 ||'),
+    ('volatile uint32_t native_adreno_written_imports_owned;}',
+     'volatile uint32_t native_adreno_written_imports_owned;volatile uint32_t native_adreno_readonly_imports_owned;}'),
+    ('        (native_adreno_io_coherent || (native_adreno_written_imports_owned && (permissions&ArmSmmu4KWrite)));',
+     '        (native_adreno_io_coherent || (native_adreno_written_imports_owned && (permissions&ArmSmmu4KWrite)) || (native_adreno_readonly_imports_owned && !(permissions&ArmSmmu4KWrite)));'),
+]
+for old, new in vm_replacements:
+    if old not in vm_src:
+        sys.exit('build-adreno610.py: expected snippet missing from NativeAdrenoVm.cpp: ' + old)
+    vm_src = vm_src.replace(old, new, 1)
 staged_vm = out / 'NativeAdrenoVm.cpp'
-staged_vm.write_text(vm_src.replace(old_vm_cap, new_vm_cap, 1))
+staged_vm.write_text(vm_src)
 
 staged_map = {
     'NativeAdrenoPublish': staged_publish,

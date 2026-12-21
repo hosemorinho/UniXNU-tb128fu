@@ -77,7 +77,7 @@ IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdr
 uint32_t native_adreno_publish_stats(uint32_t *);
 IOService *native_adreno_published_service();
 extern volatile uint32_t native_adreno_smmu_coherent_walk, native_adreno_pool_mib, native_adreno_wc_enabled, native_adreno_pool_status,
-    native_adreno_pool_wc, native_adreno_pool_stats[8], native_adreno_written_imports_owned;
+    native_adreno_pool_wc, native_adreno_pool_stats[8], native_adreno_written_imports_owned, native_adreno_readonly_imports_owned;
 IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router);
 // The staged AGXAccelerator (drivers/Adreno610/NativeAdrenoAccelerator.cpp, build-native-adreno-accelerator.py): its static
 // initializer runs only after the original IOGPUFamily kext has loaded, because the parent metaclass does not exist before that.
@@ -773,6 +773,11 @@ bool naContext(Session &s) {
     // when mapped and left alone afterwards, as upstream does on coherent boards (NativeAdrenoVm.cpp importedUntouched); the
     // read-only imports, which their owners draw into with the CPU, are still cleaned every time.
     native_adreno_written_imports_owned = 1;
+    // NativeBridgeMetalFrontend cleans every changed IOSurface at EL0 (dc cvac, seed-tracked), and map() cleans each import once;
+    // skipping read-only imports at submit saves ~2.3 ms/submit (83% of kernel submit time) when apps/Settings are open.
+    unsigned roOwned = 1;
+    PE_parse_boot_argn("tb128fu-ro-owned", &roOwned, sizeof roOwned);
+    native_adreno_readonly_imports_owned = roOwned;
     // The BO pool, one contiguous block taken before memory fragments (sheng-gpu-pool on the 16 GiB SM8550 board, 1536 MiB);
     // TB128FU now exposes 4.75 GiB owned RAM, so 512 MiB prevents scattered fallback BOs and BoMap span exhaustion.
     unsigned pool = 640;
