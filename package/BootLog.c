@@ -128,6 +128,7 @@ extern volatile int32_t native_buttons_stats[8] __attribute__((weak_import));
 extern volatile int32_t native_audio_service[8] __attribute__((weak_import));
 extern void tb128fu_audio_diag_copy(uint32_t out[8]) __attribute__((weak_import));
 extern uint32_t tb128fu_audio_trace_copy(uint32_t entries[][2], uint32_t maxEntries) __attribute__((weak_import));
+extern char tb128fu_speaker_rows[2][140] __attribute__((weak_import));
 // Native 4K code-signature hashes derived from the original 16K ones (patches/xnu/native-4k-signature-hash-cache.patch): files
 // prepared, 16K blocks verified, bytes read, ticks in the reads and in the hashing.
 extern unsigned long cs_native4k_ready_blobs __attribute__((weak_import)), cs_native4k_full_blocks __attribute__((weak_import));
@@ -607,6 +608,9 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              (unsigned long long)(hash_ns / 1000000));
     at = put(out, at, cap, row, sizeof row);
   }
+  if (&tb128fu_speaker_rows)
+    for (unsigned r = 0; r < 2; ++r)
+      if (tb128fu_speaker_rows[r][0]) at = put(out, at, cap, tb128fu_speaker_rows[r], sizeof tb128fu_speaker_rows[r]);
   if (&tb128fu_rpm_rows && tb128fu_rpm_rows[0][0]) {
     at = put(out, at, cap, "[rpm]", 6);
     for (unsigned r = 0; r < 3; ++r)

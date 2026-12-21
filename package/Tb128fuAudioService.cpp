@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "Tb128fuAudioAbi.h"
+#include "Tb128fuSpeaker.h"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -150,8 +151,12 @@ class Tb128fuAudio : public IOService {
         const uint64_t anchor = gControl->out_anchor_host;
         const uint64_t nowFrames = (now > anchor && gTicksPerSec) ? ((now - anchor) * TB_AUDIO_RATE / gTicksPerSec) : 0ULL;
         const uint64_t prev = gControl->out_consumed;
+        const TbAudioDiag *diag = reinterpret_cast<const TbAudioDiag *>(
+            reinterpret_cast<const uint8_t *>(gControl) + TB_AUDIO_DIAG_OFFSET);
+        tb128fu_speaker_sync_volume(diag->volume_milli, diag->muted != 0u);
         if (nowFrames > prev) {
             uint64_t clearCount = nowFrames - prev;
+            const bool spkReady = tb128fu_speaker_is_ready();
             if (clearCount >= TB_AUDIO_RING_FRAMES) {
                 bzero(gOutRing, (size_t)TB_AUDIO_RING_FRAMES * TB_AUDIO_OUT_CHANNELS * sizeof(int16_t));
             } else {
@@ -159,9 +164,11 @@ class Tb128fuAudio : public IOService {
                 const uint64_t first = (startIdx + clearCount <= TB_AUDIO_RING_FRAMES)
                                            ? clearCount
                                            : (TB_AUDIO_RING_FRAMES - startIdx);
-                bzero(gOutRing + startIdx * TB_AUDIO_OUT_CHANNELS,
-                      (size_t)first * TB_AUDIO_OUT_CHANNELS * sizeof(int16_t));
+                int16_t *p1 = gOutRing + startIdx * TB_AUDIO_OUT_CHANNELS;
+                if (spkReady) tb128fu_speaker_feed_pcm(p1, (uint32_t)first);
+                bzero(p1, (size_t)first * TB_AUDIO_OUT_CHANNELS * sizeof(int16_t));
                 if (clearCount > first) {
+                    if (spkReady) tb128fu_speaker_feed_pcm(gOutRing, (uint32_t)(clearCount - first));
                     bzero(gOutRing, (size_t)(clearCount - first) * TB_AUDIO_OUT_CHANNELS * sizeof(int16_t));
                 }
             }
@@ -239,6 +246,7 @@ public:
         }
         IOLockUnlock(requestLock);
         if (loop && (kickOn || kickOff)) {
+            tb128fu_speaker_set_active(kickOn);
             loop->runAction(&Tb128fuAudio::kickDrainAction, this, kickOn ? reinterpret_cast<void *>(1) : nullptr);
         }
         return kIOReturnSuccess;
@@ -398,5 +406,6 @@ extern "C" void tb128fu_audio_probe(void) {
     }
     native_audio_service[0] = 1;
     audio->release();  // platform attachment retains it
+    tb128fu_speaker_probe();
     IOLog("tb128fu audio: published Tb128fuAudio service (ticks/s=%llu)\n", (unsigned long long)gTicksPerSec);
 }

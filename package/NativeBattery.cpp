@@ -19,6 +19,7 @@
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include "GeniI2c.h"
+#include "GeniI2cBus.h"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -158,9 +159,13 @@ static int read16(uint8_t reg, uint16_t *value) {
 static int read_battery(battery_sample *s) {
     uint8_t soc = 0;
     uint16_t voltage = 0, temperature = 0, flags = 0, design = 0;
-    if (read_reg(0x2c, &soc, 1)) return -1;
-    if (read16(0x08, &voltage) || read16(0x06, &temperature) || read16(0x0a, &flags)) return -1;
-    if (read16(0x3c, &design)) design = 0;
+    tb128fu_i2c_bus_lock(1u);
+    int rc = 0;
+    if (read_reg(0x2c, &soc, 1)) rc = -1;
+    else if (read16(0x08, &voltage) || read16(0x06, &temperature) || read16(0x0a, &flags)) rc = -1;
+    else if (read16(0x3c, &design)) design = 0;
+    tb128fu_i2c_bus_unlock(1u);
+    if (rc) return -1;
     *s = {};
     s->percent = soc > 100 ? 100 : soc;
     s->voltage_mv = (int)voltage;

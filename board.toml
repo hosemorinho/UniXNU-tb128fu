@@ -197,7 +197,7 @@ kernel_args = [
   "serial=3",
   "debug=0x14e",
   "kt_fixed_zones=120",
-  "armcpu-diagnostics=1",
+  # Keep total kernel_args well under UEFI UniXNU's 1024-byte parser buffer cap.
   # Every core sends itself SGI 0 from initCPU: XNU clears a core's SIGPdisabled only once that core has taken an IPI, and until
   # then cpu_signal() skips it silently. Without it the kernel never sent one IPI (tb128fu-015..023: ipi=0 sent=0) while the
   # cores took about 2 million virtual timer interrupts a second (tb128fu-023).

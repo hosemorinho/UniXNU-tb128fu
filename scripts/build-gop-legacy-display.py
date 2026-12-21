@@ -346,7 +346,17 @@ def c_compile(c_source,c_obj):
         j+=1
     run(out+['-Wall','-Wextra','-Werror']+touch_includes,cwd=c_record['directory'])
 touch_objs=[probe_obj,buttons_obj]
-geni_i2c_obj=touch_dir/'GeniI2c.o';c_compile(ROOT/'kits/tb128fu/GeniI2c.c',geni_i2c_obj);touch_objs.append(geni_i2c_obj);touch_objs.extend([battery_late,backlight_late,audio_late])
+geni_i2c_obj=touch_dir/'GeniI2c.o';c_compile(ROOT/'kits/tb128fu/GeniI2c.c',geni_i2c_obj);touch_objs.append(geni_i2c_obj)
+i2c_bus_source=ROOT/'kits/tb128fu/GeniI2cBus.cpp';i2c_bus_obj=touch_dir/'GeniI2cBus.o'
+run([str(i2c_bus_source) if str(arg)==str(source) else str(i2c_bus_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+    +['-I',str(ROOT/'kits/tb128fu')],cwd=r['directory'])
+aw_obj=touch_dir/'Aw88266.o';c_compile(ROOT/'kits/tb128fu/Aw88266.c',aw_obj)
+fat_obj=touch_dir/'Fat16Ufs.o';c_compile(ROOT/'kits/tb128fu/Fat16Ufs.c',fat_obj)
+adsp_obj=touch_dir/'AdspProto.o';c_compile(ROOT/'kits/tb128fu/AdspProto.c',adsp_obj)
+speaker_source=ROOT/'kits/tb128fu/Tb128fuSpeaker.cpp';speaker_obj=touch_dir/'Tb128fuSpeaker.o'
+run([str(speaker_source) if str(arg)==str(source) else str(speaker_obj) if str(arg)==str(OUT/'LegacyDisplayProbe.o') else arg for arg in cmd]
+    +['-I',str(ROOT/'kits/tb128fu')],cwd=r['directory'])
+touch_objs.extend([i2c_bus_obj,aw_obj,fat_obj,adsp_obj,speaker_obj,battery_late,backlight_late,audio_late])
 for c_source in (ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'kits/tb128fu/HimaxProtocol.c',firmware_c):
     c_obj=touch_dir/(c_source.stem+'.o');c_compile(c_source,c_obj);touch_objs.append(c_obj)
 # The Adreno 610 bring-up probe (GpuProbe.cpp, tb128fu-gpu=<stage>) with the kernel's C++ flags, and its zap shader: the
@@ -405,8 +415,10 @@ sources=[ROOT/'drivers/GopFramebuffer/NativeLegacyDisplay.cpp',ROOT/'drivers/Gop
          ROOT/'drivers/ShengHidInput/NativeHidInput.cpp',ROOT/'scripts/build-sheng-hid-input.py',probe_source,
          ROOT/'kits/tb128fu/TouchBoard.h',ROOT/'kits/tb128fu/HimaxProtocol.c',ROOT/'kits/tb128fu/HimaxProtocol.h',
          ROOT/'drivers/QcomGeniSpi/GeniSpi.c',ROOT/'drivers/QcomGeniSpi/GeniSpi.h',firmware,gpu_source,rpm_source,zap,sqe,
-         battery_source,ROOT/'kits/tb128fu/GeniI2c.c',ROOT/'kits/tb128fu/GeniI2c.h',buttons_source,
-         backlight_source,audio_source,ROOT/'kits/tb128fu/Tb128fuAudioAbi.h']
+         battery_source,ROOT/'kits/tb128fu/GeniI2c.c',ROOT/'kits/tb128fu/GeniI2c.h',i2c_bus_source,ROOT/'kits/tb128fu/GeniI2cBus.h',
+         ROOT/'kits/tb128fu/Aw88266.c',ROOT/'kits/tb128fu/Aw88266.h',ROOT/'kits/tb128fu/Fat16Ufs.c',ROOT/'kits/tb128fu/Fat16Ufs.h',
+         ROOT/'kits/tb128fu/AdspProto.c',ROOT/'kits/tb128fu/AdspProto.h',speaker_source,ROOT/'kits/tb128fu/Tb128fuSpeaker.h',
+         buttons_source,backlight_source,audio_source,ROOT/'kits/tb128fu/Tb128fuAudioAbi.h']
 print(run(['python3',ROOT/'scripts/build-arm-driver.py','NativeGOPPresenter'],text=True),end='')
 gop=ROOT/'build/native-gop-presenter';gop_late=gop/'NativeGOPPresenter.late.o'
 run([llvm/'llvm-objcopy','--remove-section=__DATA,__mod_init_func','--globalize-symbol=__GLOBAL__sub_I_NativeGOPPresenter.cpp',

@@ -33,6 +33,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "GeniI2c.h"
+#include "GeniI2cBus.h"
 
 extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
@@ -92,6 +93,18 @@ volatile uint32_t gWakeFrames;
 volatile uint64_t gWakeAt;
 IOTimerEventSource *volatile gDisplayTimer;
 IOTimerEventSource *volatile gWakeTimer;
+volatile uint32_t gSe2Pause;
+volatile uint32_t gSe2Busy;
+
+void se2Quiesce(void) {
+    __atomic_store_n(&gSe2Pause, 1u, __ATOMIC_RELEASE);
+    for (unsigned i = 0; i < 40u && __atomic_load_n(&gSe2Busy, __ATOMIC_ACQUIRE) != 0u; ++i) IOSleep(1);
+}
+
+void se2Resume(void) {
+    __atomic_store_n(&gSe2Pause, 0u, __ATOMIC_RELEASE);
+    if (IOTimerEventSource *dt = gDisplayTimer) dt->setTimeoutUS(1);
+}
 
 uint32_t geniRead(void *ctx, uint32_t reg) {
     return *(volatile uint32_t *)((uintptr_t)ctx + reg);
@@ -248,10 +261,13 @@ class Tb128fuBacklight : public IOService {
 
     void kick(void) {
         if (geni_i2c_busy(&bus)) return;
+        if (__atomic_load_n(&gSe2Pause, __ATOMIC_ACQUIRE) != 0u) return;
         if (written == (int32_t)target && !(target == 0u && blEnabled)) {
             step = StepNone;
+            __atomic_store_n(&gSe2Busy, 0u, __ATOMIC_RELEASE);
             return;
         }
+        __atomic_store_n(&gSe2Busy, 1u, __ATOMIC_RELEASE);
         sending = target;
         sendingHw = clampHwLevel(sending);
         int rc = 0;
@@ -267,6 +283,7 @@ class Tb128fuBacklight : public IOService {
             geni_i2c_recover(&bus, i2cDelayUs);
             step = StepNone;
             written = (int32_t)sending;
+            __atomic_store_n(&gSe2Busy, 0u, __ATOMIC_RELEASE);
             return;
         }
         deadline = afterMs(kStepDeadlineMs);
@@ -331,6 +348,7 @@ class Tb128fuBacklight : public IOService {
             return;
         }
         step = StepNone;
+        __atomic_store_n(&gSe2Busy, 0u, __ATOMIC_RELEASE);
         kick();
     }
 
@@ -497,6 +515,7 @@ public:
 
         gDisplayTimer = displayTimer;
         gWakeTimer = wakeTimer;
+        tb128fu_i2c_se2_register_quiesce(se2Quiesce, se2Resume);
 
         uint32_t control = 1;
         PE_parse_boot_argn("backlight-control", &control, sizeof control);
@@ -560,6 +579,7 @@ static void backlightInitThread(void *, wait_result_t) {
     native_backlight_stats[0] = 1;
     enableClocksAndPins();
 
+    tb128fu_i2c_bus_lock(2u);
     GeniI2c bus = {};
     const GeniIo io = {geniRead, geniWrite, (void *)(uintptr_t)gSe2};
     uint32_t config = 0;
@@ -574,6 +594,7 @@ static void backlightInitThread(void *, wait_result_t) {
     }
     native_backlight_stats[7] = (int32_t)config;
     if (rc) {
+        tb128fu_i2c_bus_unlock(2u);
         fail(2, rc);
         IOLog("tb128fu backlight: SE2 I2C prepare failed config=%08x fw=%08x clk=%08x scl=%08x\n", config,
               geniRead((void *)(uintptr_t)gSe2, GENI_FW_REVISION),
@@ -592,6 +613,7 @@ static void backlightInitThread(void *, wait_result_t) {
     int r1b = syncReadReg(&bus, kRegLedCur, &reg1b);
     int r1f = syncReadReg(&bus, kRegFault, &reg1f);
     if (r10 || r11 || r19 || r1a) {
+        tb128fu_i2c_bus_unlock(2u);
         fail(3, (int)bus.error);
         native_backlight_stats[6] = (int32_t)bus.error_status;
         IOLog("tb128fu backlight: SGM37604A initial read failed rc=%d/%d/%d/%d err=%u status=%08x\n",
@@ -619,11 +641,13 @@ static void backlightInitThread(void *, wait_result_t) {
         syncWriteReg(&bus, kRegBrtMsb, (uint8_t)((initLevel >> 4) & 0xFFu)) ||
         syncWriteReg(&bus, kRegBrtCtrl, brtCtrlI2c) ||
         syncWriteReg(&bus, kRegEnable, blEnBase)) {
+        tb128fu_i2c_bus_unlock(2u);
         fail(4, (int)bus.error);
         native_backlight_stats[6] = (int32_t)bus.error_status;
         IOLog("tb128fu backlight: SGM37604A I2C mode handoff failed err=%u status=%08x\n", bus.error, bus.error_status);
         return;
     }
+    tb128fu_i2c_bus_unlock(2u);
     IOLog("tb128fu backlight: switched ctrl %02x->%02x en=%02x level=%u\n", reg11, brtCtrlI2c, blEnBase, initLevel);
 
     if (loadBacklightClass()) {
