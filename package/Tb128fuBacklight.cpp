@@ -25,7 +25,6 @@
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
-#include <libkern/c++/OSData.h>
 #include <libkern/c++/OSSymbol.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
@@ -76,9 +75,6 @@ constexpr uint8_t kRegFault = 0x1Fu;
 constexpr uint32_t kMaxLevel = 4095u;
 constexpr uint32_t kMinOnLevel = 16u;          // Stock SGM37604A driver clamps nonzero levels to >= 0x10
 constexpr uint32_t kDefaultLevel = 2867u;      // ~70% fallback when handing off from PWM-only mode
-constexpr uint32_t kMinNits = 2u;
-constexpr uint32_t kMidNits = 140u;
-constexpr uint32_t kMaxNits = 400u;
 
 constexpr uint32_t kStepMs = 16u;
 constexpr uint32_t kPollMs = 1u;
@@ -252,7 +248,7 @@ class Tb128fuBacklight : public IOService {
 
     void kick(void) {
         if (geni_i2c_busy(&bus)) return;
-        if (written == (int32_t)target) {
+        if (written == (int32_t)target && !(target == 0u && blEnabled)) {
             step = StepNone;
             return;
         }
@@ -439,80 +435,27 @@ class Tb128fuBacklight : public IOService {
         fadeStep(this, fade);
     }
 
-    static uint32_t milliNitsForLevel(uint32_t value) {
-        return (uint32_t)((uint64_t)value * kMaxNits * 1000ULL / kMaxLevel);
-    }
-
-    static uint32_t levelForNits(int32_t fixed) {
-        if (fixed <= 0) return 0u;
-        const uint64_t scale = (uint64_t)kMaxNits << 16;
-        const uint64_t scaled = ((uint64_t)(uint32_t)fixed * kMaxLevel + scale / 2) / scale;
-        return scaled < 1u ? 1u : (scaled > kMaxLevel ? kMaxLevel : (uint32_t)scaled);
-    }
-
+    // iPadOS 17.7.11 (21H461) CoreBrightness reads IODisplayParameters.brightness.{min,max,value} and falls back to
+    // built-in 5/140/400 nits defaults when backlight-calibration-parameters is absent. Do NOT publish partial
+    // iPadOS 27 calibration dicts here: 21H461 DisplayCreate dereferences "current-for-max-backlight" without a NULL check.
     void publish(uint32_t value) {
         OSDictionary *brightness = OSDictionary::withCapacity(3);
-        OSDictionary *milliNits = OSDictionary::withCapacity(3);
-        OSDictionary *parameters = OSDictionary::withCapacity(2);
+        OSDictionary *parameters = OSDictionary::withCapacity(1);
         OSNumber *min = OSNumber::withNumber(0ULL, 32);
         OSNumber *max = OSNumber::withNumber(kMaxLevel, 32);
         OSNumber *current = OSNumber::withNumber(value, 32);
-        OSNumber *minMilli = OSNumber::withNumber(kMinNits * 1000ULL, 32);
-        OSNumber *maxMilli = OSNumber::withNumber(kMaxNits * 1000ULL, 32);
-        OSNumber *currentMilli = OSNumber::withNumber(milliNitsForLevel(value), 32);
-        if (brightness && milliNits && parameters && min && max && current && minMilli && maxMilli && currentMilli) {
+        if (brightness && parameters && min && max && current) {
             brightness->setObject("min", min);
             brightness->setObject("max", max);
             brightness->setObject("value", current);
-            milliNits->setObject("min", minMilli);
-            milliNits->setObject("max", maxMilli);
-            milliNits->setObject("value", currentMilli);
             parameters->setObject("brightness", brightness);
-            parameters->setObject("BrightnessMilliNits", milliNits);
             setProperty("IODisplayParameters", parameters);
         }
         OSSafeReleaseNULL(min);
         OSSafeReleaseNULL(max);
         OSSafeReleaseNULL(current);
-        OSSafeReleaseNULL(minMilli);
-        OSSafeReleaseNULL(maxMilli);
-        OSSafeReleaseNULL(currentMilli);
         OSSafeReleaseNULL(brightness);
-        OSSafeReleaseNULL(milliNits);
         OSSafeReleaseNULL(parameters);
-    }
-
-    void publishCalibration(void) {
-        const int32_t table[] = {(int32_t)(kMinNits << 16), (int32_t)(kMidNits << 16), (int32_t)(kMaxNits << 16)};
-        if (OSData *marketing = OSData::withBytes(table, sizeof table)) {
-            setProperty("backlight-marketing-table", marketing);
-            marketing->release();
-        }
-        if (OSData *lmax = OSData::withBytes(&table[2], sizeof table[2])) {
-            setProperty("LmaxProduct", lmax);
-            lmax->release();
-        }
-        const struct {const char *key; uint32_t nits;} products[] = {{"LminProduct", kMinNits}, {"LmidProduct", kMidNits}};
-        for (const auto &product : products) {
-            if (OSNumber *value = OSNumber::withNumber(product.nits, 32)) {
-                setProperty(product.key, value);
-                value->release();
-            }
-        }
-        OSDictionary *calibration = OSDictionary::withCapacity(6);
-        if (!calibration) return;
-        const struct {const char *key; uint32_t nits;} fields[] = {
-            {"lMinProduct", kMinNits << 16}, {"lMidProduct", kMidNits << 16}, {"lMaxProduct", kMaxNits << 16},
-            {"lMinPanel", kMinNits << 16}, {"lMidPanel", kMidNits << 16}, {"lMaxPanel", kMaxNits << 16},
-        };
-        for (const auto &field : fields) {
-            if (OSNumber *number = OSNumber::withNumber(field.nits, 32)) {
-                calibration->setObject(field.key, number);
-                number->release();
-            }
-        }
-        setProperty("backlight-calibration-parameters", calibration);
-        calibration->release();
     }
 
     static inline const OSMetaClass *gAppleClass = nullptr;
@@ -560,15 +503,9 @@ public:
         bool impersonated = false;
         if (control == 1 && impersonate()) {
             impersonated = true;
-            setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd");
+            setProperty("NativeSandboxGrantProcess", "backboardd");
             setProperty("backlight-control", true);
-            const uint8_t force = 1;
-            if (OSData *data = OSData::withBytes(&force, sizeof force)) {
-                setProperty("force-brightness-control", data);
-                data->release();
-            }
         }
-        publishCalibration();
         publish(level);
         published = true;
         registerService();
@@ -582,20 +519,13 @@ public:
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
-        uint32_t goal = 0;
-        uint64_t milliseconds = 0;
-        if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
-            const int32_t requestedNits = (int32_t)nits->unsigned32BitValue();
-            goal = levelForNits(requestedNits);
-        } else if (OSNumber *brightness = OSDynamicCast(OSNumber, dictionary->getObject("brightness"))) {
-            OSNumber *fadePeriodObj = OSDynamicCast(OSNumber, dictionary->getObject("FadePeriod"));
-            const int32_t requested = (int32_t)brightness->unsigned32BitValue();
-            goal = requested < 0 ? 0u : ((uint32_t)requested > kMaxLevel ? kMaxLevel : (uint32_t)requested);
-            milliseconds = fadePeriodObj ? ((uint64_t)fadePeriodObj->unsigned32BitValue() * 1000ULL) >> 16 : 0ULL;
-            if (milliseconds > 5000ULL) milliseconds = 5000ULL;
-        } else {
-            return kIOReturnSuccess;
-        }
+        OSNumber *brightness = OSDynamicCast(OSNumber, dictionary->getObject("brightness"));
+        if (!brightness) return kIOReturnSuccess;
+        OSNumber *fadePeriodObj = OSDynamicCast(OSNumber, dictionary->getObject("FadePeriod"));
+        const int32_t requested = (int32_t)brightness->unsigned32BitValue();
+        const uint32_t goal = requested < 0 ? 0u : ((uint32_t)requested > kMaxLevel ? kMaxLevel : (uint32_t)requested);
+        uint64_t milliseconds = fadePeriodObj ? ((uint64_t)fadePeriodObj->unsigned32BitValue() * 1000ULL) >> 16 : 0ULL;
+        if (milliseconds > 5000ULL) milliseconds = 5000ULL;
         bump(1);
         native_backlight_request[0] = (int32_t)goal;
         native_backlight_request[1] = (int32_t)milliseconds;
