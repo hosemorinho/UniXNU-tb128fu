@@ -181,6 +181,10 @@ def assemble_c(source, va, workdir, symbols):
     nm = shutil.which('llvm-nm') or '/opt/homebrew/opt/llvm/bin/llvm-nm'
     # UNIXNU_UEFI is the Mu-Silicium checkout when the unixnu driver runs this script.
     font_dir = Path(os.environ.get('UNIXNU_UEFI') or ROOT / 'uefi-sheng') / 'Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib'
+    if not (font_dir / 'Font.h').is_file():
+        raise SystemExit('Panic screen requires Mu-Silicium FrameBufferSerialPortLib/Font.h; '
+                         'set --uefi PATH or [build] uefi in unixnu.local.toml '
+                         '(UNIXNU_UEFI for direct script calls)')
     obj, elf, binary = (workdir / name for name in ('panic.o', 'panic.elf', 'panic.bin'))
     definitions = []
     for macro, name, width in (('MAX_MEM', '_max_mem', 8),
@@ -249,6 +253,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 SEGMENTS = []   # (vmaddr, vmsize, fileoff, filesize) of the kernel being patched
+SEGMENT_NAMES = {}
 
 
 def load_segments(data):
@@ -258,12 +263,14 @@ def load_segments(data):
         raise SystemExit('Not a 64-bit Mach-O')
     offset = 32
     SEGMENTS.clear()
+    SEGMENT_NAMES.clear()
     for _ in range(ncmds):
         cmd, size = struct.unpack_from('<II', data, offset)
         if cmd == 0x19:
-            _, vmaddr, vmsize, fileoff, filesize = struct.unpack_from('<16sQQQQ', data, offset + 8)
+            raw_name, vmaddr, vmsize, fileoff, filesize = struct.unpack_from('<16sQQQQ', data, offset + 8)
             if filesize:
                 SEGMENTS.append((vmaddr, vmsize, fileoff, filesize))
+                SEGMENT_NAMES[vmaddr] = raw_name.rstrip(b'\0').decode('ascii', 'ignore')
         offset += size
 
 
@@ -373,9 +380,45 @@ def main():
     for va, value in expected.items():
         if word(va) != value:
             raise SystemExit(f'{va:#x} holds {word(va):#010x}, expected {value:#010x}: not the kernel these probes are for')
-    for va in CAVES.values():
-        if any(data[file_offset(va):file_offset(va) + CAVE_SIZE]):
-            raise SystemExit(f'Padding at {va:#x} is not empty')
+    global CAVES, PANIC_CAVE_END
+    default_ok = all(not any(data[file_offset(va):file_offset(va) + CAVE_SIZE]) for va in CAVES.values())
+    if default_ok and args.panic_screen:
+        default_ok = not any(data[file_offset(max(CAVES.values()) + CAVE_SIZE):file_offset(PANIC_CAVE_END)])
+    if not default_ok:
+        need = 0xc00
+        chosen = None
+        for vmaddr, vmsize, fileoff, filesize in SEGMENTS:
+            if SEGMENT_NAMES.get(vmaddr) != '__TEXT_EXEC':
+                continue
+            span = min(vmsize, filesize)
+            # Prefer trailing zero alignment padding at the end of __TEXT_EXEC (strictly zero, never overlaps code).
+            end = span
+            while end > 0 and data[fileoff + end - 1] == 0:
+                end -= 1
+            pad_start = (end + 15) & ~15
+            if span - pad_start >= need:
+                chosen = vmaddr + pad_start
+                cave_end = vmaddr + span
+                break
+            # Fallback: any 16-byte-aligned all-zero run >= need bytes inside __TEXT_EXEC.
+            run = 0
+            best = None
+            for off in range(0, span, 16):
+                if not any(data[fileoff + off:fileoff + min(off + 16, span)]):
+                    run += 16
+                    if run >= need:
+                        best = (vmaddr + off + 16 - run, vmaddr + off + 16)
+                else:
+                    run = 0
+            if best:
+                chosen, cave_end = best
+                break
+        if chosen is None:
+            bad = next(va for va in CAVES.values() if any(data[file_offset(va):file_offset(va) + CAVE_SIZE]))
+            raise SystemExit(f'Padding at {bad:#x} is not empty and no {need:#x}-byte zero cave found in __TEXT_EXEC')
+        CAVES = {1: chosen, 2: chosen + CAVE_SIZE, 3: chosen + 2 * CAVE_SIZE, 4: chosen + 3 * CAVE_SIZE}
+        PANIC_CAVE_END = min(cave_end - 16, chosen + 0xf00)
+        print(f'note: default cave busy (cross-Xcode link); using __TEXT_EXEC zero cave {chosen:#x}..{PANIC_CAVE_END:#x}')
 
     # (site, cave stage, symbols the cave is linked with)
     sites = [(ENTRY_VA, 1, {'target': START_FIRST_CPU}),
