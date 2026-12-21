@@ -27,6 +27,16 @@ extern "C" {
 char tb128fu_usb_rows[5][120];
 volatile uint32_t tb128fu_usb_stage_done;
 void tb128fu_usb_probe(void);
+// Optional remote-debug hooks provided by LegacyDisplayProbe, TouchProbe, ButtonsProbe, and BootReset.
+extern volatile uint64_t native_legacy_gop_virtual __attribute__((weak_import));
+extern volatile uint64_t native_legacy_gop_bytes __attribute__((weak_import));
+extern volatile uint32_t native_legacy_gop_width __attribute__((weak_import));
+extern volatile uint32_t native_legacy_gop_height __attribute__((weak_import));
+extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+extern void tb128fu_touch_tap(int x, int y, unsigned ms) __attribute__((weak_import));
+extern void tb128fu_touch_swipe(int x0, int y0, int x1, int y1, unsigned ms) __attribute__((weak_import));
+extern bool tb128fu_buttons_inject(uint32_t mask, uint32_t ms) __attribute__((weak_import));
+extern int boot_reset_bootloader(char *text, unsigned cap) __attribute__((weak_import));
 }
 
 namespace {
@@ -146,8 +156,8 @@ enum : uint32_t {kTrbNormal = 1, kTrbSetup = 2, kTrbStatus2 = 3, kTrbStatus3 = 4
 constexpr uint32_t kTrbHwo = 1u << 0, kTrbLst = 1u << 1, kTrbIspImi = 1u << 10, kTrbIoc = 1u << 11;
 // Buffer layout.
 constexpr uint32_t kDmaBytes = 0x10000, kEvents = 0x0, kEventBytes = 0x1000, kEp0Trb = 0x1000, kSetup = 0x1040, kEp0Buf = 0x1100,
-                   kTxTrb = 0x1400, kTxBuf = 0x2000, kTxMax = kDmaBytes - kTxBuf;
-// Physical endpoints: 0 ep0 OUT, 1 ep0 IN, 2 ep1 OUT (data from the host, never armed), 3 ep1 IN (the log), 5 ep2 IN (notifications).
+                   kTxTrb = 0x1400, kRxTrb = 0x1500, kRxBuf = 0x1800, kRxMax = 512, kTxBuf = 0x2000, kTxMax = kDmaBytes - kTxBuf;
+// Physical endpoints: 0 ep0 OUT, 1 ep0 IN, 2 ep1 OUT (commands from the host), 3 ep1 IN (the log and replies), 5 ep2 IN (notifications).
 enum : unsigned {kEp0Out = 0, kEp0In = 1, kBulkOut = 2, kBulkIn = 3, kNotify = 5};
 
 // Descriptors: one configuration, the CDC communication interface (ACM, with its header, call management, ACM and union functional
@@ -173,6 +183,17 @@ uint8_t *gQueue;
 uint32_t gQueueHead, gQueueLength;   // the oldest byte and how many are queued
 IOLock *gQueueLock;
 
+// Bidirectional host command & priority reply stream (never interleaves with gQueue log text).
+IOLock *gCmdLock;
+char gCmdAccum[256];
+uint32_t gCmdAccumLen;
+char gPendingCmd[256];
+volatile bool gPendingCmdReady;
+volatile bool gLogStreamEnabled = true;
+uint8_t *gReplyBuf;
+uint32_t gReplyLen, gReplyPos;
+uint32_t gRxPackets, gCmdHandled;
+
 struct Gadget {
     OSSharedPtr<IOBufferMemoryDescriptor> dma;
     uint8_t *cpu = nullptr;
@@ -183,8 +204,9 @@ struct Gadget {
     bool threeStage = false, notReady[2] = {false, false};
     uint8_t request[8] = {};
     uint32_t outLength = 0;              // the OUT data phase's requested length
-    bool configured = false, opened = false, txBusy = false;
-    uint32_t txLength = 0, txResource = 0, speed = 0, address = 0;
+    bool configured = false, opened = false, txBusy = false, rxBusy = false;
+    uint32_t txMode = 0;                 // 0 = gQueue log text, 1 = gReplyBuf framed reply
+    uint32_t txLength = 0, txResource = 0, rxResource = 0, speed = 0, address = 0;
     // Counters for the [usb] rows, and the newest raw events.
     uint32_t events = 0, resets = 0, connects = 0, setups = 0, stalls = 0, sent = 0, cmdFailures = 0, lastCmd = 0;
     uint64_t sentBytes = 0;
@@ -225,7 +247,13 @@ bool startTransfer(unsigned ep, uint32_t trbOffset, uint32_t bufferOffset, uint3
     const uint64_t address = gGadget.phys + trbOffset;
     if (!endpointCommand(ep, kCmdStartXfer, uint32_t(address >> 32), uint32_t(address))) return false;
     if (ep == kBulkIn) gGadget.txResource = (rd(dwc, depCmd(ep)) >> 16) & 0x7f;
+    if (ep == kBulkOut) gGadget.rxResource = (rd(dwc, depCmd(ep)) >> 16) & 0x7f;
     return true;
+}
+void startRx() {
+    if (!gGadget.configured || gGadget.rxBusy) return;
+    cleanRange(kRxBuf, kRxMax);
+    gGadget.rxBusy = startTransfer(kBulkOut, kRxTrb, kRxBuf, kRxMax, kTrbNormal);
 }
 void startSetup() {
     gGadget.ep0 = Gadget::Setup;
@@ -272,7 +300,40 @@ bool configureInterfaces() {
 }
 void endBulkTransfer() {
     if (gGadget.txBusy) endpointCommand(kBulkIn, kCmdEndXfer | (1u << 11) | (gGadget.txResource << 16));
+    if (gGadget.rxBusy) endpointCommand(kBulkOut, kCmdEndXfer | (1u << 11) | (gGadget.rxResource << 16));
     gGadget.txBusy = false;
+    gGadget.rxBusy = false;
+    if (gCmdLock) {
+        IOLockLock(gCmdLock);
+        if (gReplyBuf) {
+            IOFree(gReplyBuf, gReplyLen);
+            gReplyBuf = nullptr;
+            gReplyLen = gReplyPos = 0;
+        }
+        IOLockUnlock(gCmdLock);
+    }
+}
+
+void feedRxBytes(const uint8_t *data, uint32_t len) {
+    for (uint32_t i = 0; i < len; ++i) {
+        const char ch = static_cast<char>(data[i]);
+        if (ch == '\r' || ch == '\n') {
+            if (gCmdAccumLen > 0) {
+                gCmdAccum[gCmdAccumLen] = '\0';
+                if (gCmdLock) {
+                    IOLockLock(gCmdLock);
+                    if (!gPendingCmdReady) {
+                        strlcpy(gPendingCmd, gCmdAccum, sizeof gPendingCmd);
+                        gPendingCmdReady = true;
+                    }
+                    IOLockUnlock(gCmdLock);
+                }
+                gCmdAccumLen = 0;
+            }
+        } else if (gCmdAccumLen + 1 < sizeof gCmdAccum && ch >= 0x20 && ch < 0x7f) {
+            gCmdAccum[gCmdAccumLen++] = ch;
+        }
+    }
 }
 
 void handleSetup() {
@@ -305,7 +366,10 @@ void handleSetup() {
             awaitStatus(kEp0In, false);
             return;
         case 9:                    // SET_CONFIGURATION
-            if (value == 1 && !gGadget.configured) gGadget.configured = configureInterfaces();
+            if (value == 1 && !gGadget.configured) {
+                gGadget.configured = configureInterfaces();
+                if (gGadget.configured) startRx();
+            }
             if (value == 0) {endBulkTransfer(); gGadget.configured = false;}
             awaitStatus(kEp0In, false);
             return;
@@ -375,7 +439,39 @@ void handleEvent(uint32_t event) {
         }
         return;
     }
-    if (ep == kBulkIn && kind == 1) {   // the log transfer finished: drop what went
+    if (ep == kBulkOut && kind == 1) {   // host command packet arrived
+        cleanRange(kRxTrb, 16);
+        const uint32_t *trb = reinterpret_cast<const uint32_t *>(gGadget.cpu + kRxTrb);
+        const uint32_t rem = trb[2] & 0x00ffffffu;
+        const uint32_t got = rem <= kRxMax ? (kRxMax - rem) : 0u;
+        cleanRange(kRxBuf, kRxMax);
+        gGadget.rxBusy = false;
+        ++gRxPackets;
+        if (got) feedRxBytes(gGadget.cpu + kRxBuf, got);
+        startRx();
+        return;
+    }
+    if (ep == kBulkIn && kind == 1) {   // transfer finished
+        if (gGadget.txMode == 1) {
+            if (gCmdLock) {
+                IOLockLock(gCmdLock);
+                if (gReplyBuf) {
+                    const uint32_t left = gReplyLen > gReplyPos ? gReplyLen - gReplyPos : 0u;
+                    const uint32_t done = gGadget.txLength < left ? gGadget.txLength : left;
+                    gReplyPos += done;
+                    gGadget.sentBytes += done;
+                    if (gReplyPos >= gReplyLen) {
+                        IOFree(gReplyBuf, gReplyLen);
+                        gReplyBuf = nullptr;
+                        gReplyLen = gReplyPos = 0;
+                    }
+                }
+                IOLockUnlock(gCmdLock);
+            }
+            ++gGadget.sent;
+            gGadget.txBusy = false;
+            return;
+        }
         IOLockLock(gQueueLock);
         const uint32_t done = gGadget.txLength < gQueueLength ? gGadget.txLength : gQueueLength;
         gQueueHead = (gQueueHead + done) % kQueueBytes; gQueueLength -= done;
@@ -385,9 +481,27 @@ void handleEvent(uint32_t event) {
     }
 }
 
-// The next contiguous run of the queue into the transmit buffer and onto the bulk IN endpoint.
+// The next contiguous run of the priority reply or log queue into the transmit buffer and onto the bulk IN endpoint.
 void sendQueued() {
     if (!gGadget.configured || gGadget.txBusy) return;
+    if (gCmdLock) {
+        uint32_t n = 0;
+        IOLockLock(gCmdLock);
+        if (gReplyBuf && gReplyPos < gReplyLen) {
+            n = gReplyLen - gReplyPos;
+            if (n > kTxMax) n = kTxMax;
+            memcpy(gGadget.cpu + kTxBuf, gReplyBuf + gReplyPos, n);
+        }
+        IOLockUnlock(gCmdLock);
+        if (n) {
+            cleanRange(kTxBuf, n);
+            gGadget.txMode = 1;
+            gGadget.txLength = n;
+            gGadget.txBusy = startTransfer(kBulkIn, kTxTrb, kTxBuf, n, kTrbNormal);
+            return;
+        }
+    }
+    if (!gLogStreamEnabled) return;
     IOLockLock(gQueueLock);
     uint32_t n = gQueueLength < kTxMax ? gQueueLength : kTxMax;
     const uint32_t first = kQueueBytes - gQueueHead < n ? kQueueBytes - gQueueHead : n;
@@ -396,8 +510,212 @@ void sendQueued() {
     IOLockUnlock(gQueueLock);
     if (!n) return;
     cleanRange(kTxBuf, n);
+    gGadget.txMode = 0;
     gGadget.txLength = n;
     gGadget.txBusy = startTransfer(kBulkIn, kTxTrb, kTxBuf, n, kTrbNormal);
+}
+
+bool queueReplyOwned(uint8_t *buf, uint32_t len) {
+    if (!gCmdLock || !buf || !len) {
+        if (buf && len) IOFree(buf, len);
+        return false;
+    }
+    for (unsigned wait = 0; wait < 500; ++wait) {
+        IOLockLock(gCmdLock);
+        if (!gReplyBuf) {
+            gReplyBuf = buf;
+            gReplyLen = len;
+            gReplyPos = 0;
+            IOLockUnlock(gCmdLock);
+            return true;
+        }
+        IOLockUnlock(gCmdLock);
+        IOSleep(10);
+    }
+    IOFree(buf, len);
+    return false;
+}
+
+void queueReplyText(const char *text) {
+    const size_t raw = strlen(text);
+    const uint32_t len = static_cast<uint32_t>(raw + ((raw % 512 == 0) ? 1u : 0u));
+    if (!len) return;
+    uint8_t *buf = static_cast<uint8_t *>(IOMalloc(len));
+    if (!buf) return;
+    memcpy(buf, text, raw);
+    if (len > raw) buf[raw] = '\n';
+    queueReplyOwned(buf, len);
+}
+
+bool parseNextInt(const char **cursor, int *out) {
+    const char *p = *cursor;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (!*p) return false;
+    bool neg = false;
+    if (*p == '-') {neg = true; ++p;}
+    if (*p < '0' || *p > '9') return false;
+    int val = 0;
+    while (*p >= '0' && *p <= '9') {
+        val = val * 10 + (*p - '0');
+        ++p;
+    }
+    *out = neg ? -val : val;
+    *cursor = p;
+    return true;
+}
+
+void handleShotCommand(int scale) {
+    if (scale < 1) scale = 2;
+    if (scale > 4) scale = 4;
+    const uint64_t va = &native_legacy_gop_virtual ? native_legacy_gop_virtual : 0ULL;
+    const uint64_t bytes = &native_legacy_gop_bytes ? native_legacy_gop_bytes : 0ULL;
+    const uint32_t width = &native_legacy_gop_width ? native_legacy_gop_width : 0u;
+    const uint32_t height = &native_legacy_gop_height ? native_legacy_gop_height : 0u;
+    if (!va || !width || !height || bytes < static_cast<uint64_t>(width) * height * 4ULL) {
+        queueReplyText("\n@@ERR SHOT no_framebuffer\n");
+        return;
+    }
+    const uint32_t sw = width / static_cast<uint32_t>(scale);
+    const uint32_t sh = height / static_cast<uint32_t>(scale);
+    const uint32_t pixBytes = sw * sh * 2u;
+    char hdr[96];
+    const int hdrLen = snprintf(hdr, sizeof hdr, "\n@@SHOT %u %u rgb565 %u\n", sw, sh, pixBytes);
+    static const char kTrailer[] = "\n@@END\n";
+    const uint32_t trailerLen = static_cast<uint32_t>(sizeof(kTrailer) - 1);
+    const uint32_t rawTotal = static_cast<uint32_t>(hdrLen) + pixBytes + trailerLen;
+    const uint32_t allocLen = rawTotal + ((rawTotal % 512u == 0u) ? 1u : 0u);
+    uint8_t *buf = static_cast<uint8_t *>(IOMalloc(allocLen));
+    if (!buf) {
+        queueReplyText("\n@@ERR SHOT oom\n");
+        return;
+    }
+    memcpy(buf, hdr, static_cast<size_t>(hdrLen));
+    uint8_t *dst = buf + hdrLen;
+    const volatile uint32_t *fb = reinterpret_cast<const volatile uint32_t *>(static_cast<uintptr_t>(va));
+    const uint32_t step = static_cast<uint32_t>(scale);
+    for (uint32_t y = 0; y < sh; ++y) {
+        const volatile uint32_t *row = fb + static_cast<size_t>(y * step) * width;
+        for (uint32_t x = 0; x < sw; ++x) {
+            const uint32_t px = row[x * step];   // BGRA8888 little-endian: B=[7:0], G=[15:8], R=[23:16]
+            const uint16_t rgb565 = static_cast<uint16_t>(((px >> 8) & 0xf800u) | ((px >> 5) & 0x07e0u) | ((px >> 3) & 0x001fu));
+            dst[0] = static_cast<uint8_t>(rgb565 & 0xffu);
+            dst[1] = static_cast<uint8_t>(rgb565 >> 8);
+            dst += 2;
+        }
+    }
+    memcpy(dst, kTrailer, trailerLen);
+    if (allocLen > rawTotal) dst[trailerLen] = '\n';
+    queueReplyOwned(buf, allocLen);
+}
+
+void execCommand(const char *line) {
+    while (*line == ' ' || *line == '\t') ++line;
+    if (!*line) return;
+    ++gCmdHandled;
+    char reply[160];
+    if (!strcmp(line, "PING")) {
+        queueReplyText("\n@@PONG tb128fu\n");
+        return;
+    }
+    if (!strcmp(line, "INFO")) {
+        const uint64_t va = &native_legacy_gop_virtual ? native_legacy_gop_virtual : 0ULL;
+        const uint64_t bytes = &native_legacy_gop_bytes ? native_legacy_gop_bytes : 0ULL;
+        const uint32_t w = &native_legacy_gop_width ? native_legacy_gop_width : 0u;
+        const uint32_t h = &native_legacy_gop_height ? native_legacy_gop_height : 0u;
+        const uint32_t off = &native_legacy_panel_off ? native_legacy_panel_off : 0u;
+        snprintf(reply, sizeof reply, "\n@@INFO fb=%llx %ux%u bytes=%llu panel_off=%u log=%u rx=%u cmd=%u\n",
+                 (unsigned long long)va, w, h, (unsigned long long)bytes, off, gLogStreamEnabled ? 1u : 0u, gRxPackets, gCmdHandled);
+        queueReplyText(reply);
+        return;
+    }
+    if (!strncmp(line, "LOG", 3) && (line[3] == '\0' || line[3] == ' ')) {
+        const char *p = line + 3;
+        int mode = 1;
+        if (parseNextInt(&p, &mode)) gLogStreamEnabled = (mode != 0);
+        snprintf(reply, sizeof reply, "\n@@OK LOG %u\n", gLogStreamEnabled ? 1u : 0u);
+        queueReplyText(reply);
+        return;
+    }
+    if (!strncmp(line, "SHOT", 4) && (line[4] == '\0' || line[4] == ' ')) {
+        const char *p = line + 4;
+        int scale = 2;
+        parseNextInt(&p, &scale);
+        handleShotCommand(scale);
+        return;
+    }
+    if (!strncmp(line, "TAP ", 4)) {
+        const char *p = line + 4;
+        int x = 0, y = 0, ms = 80;
+        if (!parseNextInt(&p, &x) || !parseNextInt(&p, &y)) {queueReplyText("\n@@ERR TAP usage\n"); return;}
+        parseNextInt(&p, &ms);
+        if (!&tb128fu_touch_tap) {queueReplyText("\n@@ERR TAP unavailable\n"); return;}
+        tb128fu_touch_tap(x, y, static_cast<unsigned>(ms < 20 ? 20 : ms));
+        snprintf(reply, sizeof reply, "\n@@OK TAP %d %d %d\n", x, y, ms);
+        queueReplyText(reply);
+        return;
+    }
+    if (!strncmp(line, "SWIPE ", 6)) {
+        const char *p = line + 6;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0, ms = 250;
+        if (!parseNextInt(&p, &x0) || !parseNextInt(&p, &y0) || !parseNextInt(&p, &x1) || !parseNextInt(&p, &y1)) {
+            queueReplyText("\n@@ERR SWIPE usage\n");
+            return;
+        }
+        parseNextInt(&p, &ms);
+        if (!&tb128fu_touch_swipe) {queueReplyText("\n@@ERR SWIPE unavailable\n"); return;}
+        tb128fu_touch_swipe(x0, y0, x1, y1, static_cast<unsigned>(ms < 50 ? 50 : ms));
+        snprintf(reply, sizeof reply, "\n@@OK SWIPE %d %d %d %d %d\n", x0, y0, x1, y1, ms);
+        queueReplyText(reply);
+        return;
+    }
+    if (!strncmp(line, "BTN ", 4)) {
+        const char *p = line + 4;
+        int mask = 0, ms = 120;
+        if (!parseNextInt(&p, &mask)) {queueReplyText("\n@@ERR BTN usage\n"); return;}
+        parseNextInt(&p, &ms);
+        if (!&tb128fu_buttons_inject) {queueReplyText("\n@@ERR BTN unavailable\n"); return;}
+        const bool ok = tb128fu_buttons_inject(static_cast<uint32_t>(mask), static_cast<uint32_t>(ms < 20 ? 20 : ms));
+        snprintf(reply, sizeof reply, "\n@@%s BTN %d %d\n", ok ? "OK" : "ERR", mask, ms);
+        queueReplyText(reply);
+        return;
+    }
+    if (!strcmp(line, "REBOOT")) {
+        queueReplyText("\n@@OK REBOOT\n");
+        for (unsigned w = 0; w < 50; ++w) {
+            IOLockLock(gCmdLock);
+            const bool done = (gReplyBuf == nullptr);
+            IOLockUnlock(gCmdLock);
+            if (done) break;
+            IOSleep(10);
+        }
+        IOSleep(50);
+        if (!&boot_reset_bootloader) {queueReplyText("\n@@ERR REBOOT unavailable\n"); return;}
+        char msg[120] = {};
+        const int rc = boot_reset_bootloader(msg, sizeof msg);
+        snprintf(reply, sizeof reply, "\n@@ERR REBOOT rc=%d %.90s\n", rc, msg);
+        queueReplyText(reply);
+        return;
+    }
+    snprintf(reply, sizeof reply, "\n@@ERR unknown %.64s\n", line);
+    queueReplyText(reply);
+}
+
+void cmdThread(void *, wait_result_t) {
+    for (;;) {
+        char line[256] = {};
+        bool have = false;
+        if (gCmdLock) {
+            IOLockLock(gCmdLock);
+            if (gPendingCmdReady) {
+                strlcpy(line, gPendingCmd, sizeof line);
+                gPendingCmdReady = false;
+                have = true;
+            }
+            IOLockUnlock(gCmdLock);
+        }
+        if (have) execCommand(line);
+        else IOSleep(10);
+    }
 }
 
 void gadgetRows() {
@@ -501,6 +819,7 @@ void serveGadget() {
             wr(dwc, kGevntCount, 4);
             pending -= 4;
         }
+        if (gGadget.configured && !gGadget.rxBusy) startRx();
         if (kStage >= 4) sendQueued();
         if ((++tick & 255) == 0) gadgetRows();
         IOSleep(1);
@@ -609,6 +928,9 @@ extern "C" void tb128fu_usb_probe(void) {
     if (kStage >= 4) {
         gQueueLock = IOLockAlloc();
         gQueue = static_cast<uint8_t *>(IOMalloc(kQueueBytes));
+        gCmdLock = IOLockAlloc();
+        thread_t cmd = nullptr;
+        if (kernel_thread_start(cmdThread, nullptr, &cmd) == KERN_SUCCESS) thread_deallocate(cmd);
     }
     thread_t thread = nullptr;
     if (kernel_thread_start(usbThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);

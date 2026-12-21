@@ -34,6 +34,27 @@ publish_replacements = [
      '    {0x04000000ull,0x28000000ull},\n'
      '    {0x2C000000ull,0x0A800000ull},{0x36800000ull,0x0A800000ull},{0x41000000ull,0x0A800000ull},{0x4B800000ull,0x0A800000ull},\n'
      '    {0x56000000ull,0x0A800000ull},{0x60800000ull,0x0A800000ull},{0x6B000000ull,0x0A800000ull},{0x75800000ull,0x0A800000ull}};'),
+    ('    bool live_=false;\n'
+     '    bool handoffOnly_=false;',
+     '    bool live_=false;\n'
+     '    bool closing_=false;\n'
+     '    bool handoffOnly_=false;'),
+    ('IOReturn AGXDeviceUserClient::clientClose()\n'
+     '{\n'
+     '    dropViews(0);\n'
+     '    IOLockLock(g.lock);',
+     'IOReturn AGXDeviceUserClient::clientClose()\n'
+     '{\n'
+     '    IOLockLock(g.lock);\n'
+     '    closing_=true;\n'
+     '    IOLockUnlock(g.lock);\n'
+     '    for(unsigned w=0;w<100 && __atomic_load_n(&native_adreno_view_diag[5],__ATOMIC_ACQUIRE);++w)IOSleep(1);\n'
+     '    dropViews(0);\n'
+     '    IOSleep(2);\n'
+     '    dropViews(0);\n'
+     '    IOLockLock(g.lock);'),
+    ('    NativeAdrenoMemory *backing=live_?core_->memoryForToken(type):nullptr;',
+     '    NativeAdrenoMemory *backing=(live_ && !closing_)?core_->memoryForToken(type):nullptr;'),
 ]
 for old, new in publish_replacements:
     if old not in publish_src:
@@ -42,7 +63,30 @@ for old, new in publish_replacements:
 staged_publish = out / 'NativeAdrenoPublish.cpp'
 staged_publish.write_text(publish_src)
 
-sources += [staged_publish if name == 'NativeAdrenoPublish' else (driver / (name + '.cpp')) for name in (
+# Raise SMMU VM span capacity (131072 -> 262144) and budget (262144 -> 524288) so multi-client
+# scattered BOs + IOSurface imports never hit kIOReturnNoResources in NativeAdrenoVm::preflight.
+gpuctx_src = (driver / 'NativeAdrenoGpuContext.cpp').read_text()
+old_vm_attach = 'status=vm_.attach(io,smmu_.configHandle(),smmu_.streamsHandle(),&lower,nullptr,131072,262144);'
+new_vm_attach = 'status=vm_.attach(io,smmu_.configHandle(),smmu_.streamsHandle(),&lower,nullptr,262144,524288);'
+if old_vm_attach not in gpuctx_src:
+    sys.exit('build-adreno610.py: expected vm_.attach snippet missing from NativeAdrenoGpuContext.cpp')
+staged_gpuctx = out / 'NativeAdrenoGpuContext.cpp'
+staged_gpuctx.write_text(gpuctx_src.replace(old_vm_attach, new_vm_attach, 1))
+
+vm_src = (driver / 'NativeAdrenoVm.cpp').read_text()
+old_vm_cap = 'if(!io || !context || !streams || (!lower && !upper) || !capacity || capacity>262144 ||'
+new_vm_cap = 'if(!io || !context || !streams || (!lower && !upper) || !capacity || capacity>524288 ||'
+if old_vm_cap not in vm_src:
+    sys.exit('build-adreno610.py: expected capacity snippet missing from NativeAdrenoVm.cpp')
+staged_vm = out / 'NativeAdrenoVm.cpp'
+staged_vm.write_text(vm_src.replace(old_vm_cap, new_vm_cap, 1))
+
+staged_map = {
+    'NativeAdrenoPublish': staged_publish,
+    'NativeAdrenoGpuContext': staged_gpuctx,
+    'NativeAdrenoVm': staged_vm,
+}
+sources += [staged_map.get(name, driver / (name + '.cpp')) for name in (
     'NativeAdrenoGpuContext', 'NativeAdrenoSmmuContext', 'NativeAdrenoSmmuMemory',
     'NativeAdrenoMemory', 'NativeAdrenoCpu', 'NativeAdrenoVm', 'NativeAdrenoRing', 'NativeAdrenoSubmit', 'NativeAdrenoTimer',
     'NativeAdrenoUserClient', 'NativeAdrenoPublish', 'NativeAdrenoCpInit', 'NativeAdrenoIrq')]

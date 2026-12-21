@@ -512,6 +512,42 @@ static void autoTouchThread(void *arg, wait_result_t) {
     }
 }
 
+extern "C" void tb128fu_touch_tap(int x, int y, unsigned ms) {
+    if (x < 0) x = 0;
+    if (x > HX_X_MAX) x = HX_X_MAX;
+    if (y < 0) y = 0;
+    if (y > HX_Y_MAX) y = HX_Y_MAX;
+    if (ms < 20u) ms = 20u;
+    if (ms > 5000u) ms = 5000u;
+    hx_point p = {9, x, y, 8};
+    publish(1, &p);
+    IOSleep(ms);
+    publish(0, nullptr);
+}
+
+extern "C" void tb128fu_touch_swipe(int x0, int y0, int x1, int y1, unsigned ms) {
+    if (x0 < 0) x0 = 0;
+    if (x0 > HX_X_MAX) x0 = HX_X_MAX;
+    if (y0 < 0) y0 = 0;
+    if (y0 > HX_Y_MAX) y0 = HX_Y_MAX;
+    if (x1 < 0) x1 = 0;
+    if (x1 > HX_X_MAX) x1 = HX_X_MAX;
+    if (y1 < 0) y1 = 0;
+    if (y1 > HX_Y_MAX) y1 = HX_Y_MAX;
+    if (ms < 50u) ms = 50u;
+    if (ms > 5000u) ms = 5000u;
+    int steps = static_cast<int>(ms / 10u);
+    if (steps < 5) steps = 5;
+    if (steps > 200) steps = 200;
+    const unsigned stepMs = ms / static_cast<unsigned>(steps);
+    for (int step = 0; step <= steps; ++step) {
+        hx_point p = {9, x0 + (x1 - x0) * step / steps, y0 + (y1 - y0) * step / steps, 8};
+        publish(1, &p);
+        IOSleep(stepMs ? stepMs : 10u);
+    }
+    publish(0, nullptr);
+}
+
 extern "C" void native_touch_probe(void) {
     unsigned value = 0;
     if (!PE_parse_boot_argn("tb128fu-touch", &value, sizeof value) || (value & 0xff) < 1 || native_touch_stage_req) return;

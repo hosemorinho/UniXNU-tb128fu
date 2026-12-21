@@ -35,6 +35,7 @@ volatile int32_t native_buttons_stats[8];
 
 static volatile uint32_t *gCore, *gCnfg, *gPon, *gGpio;
 static uintptr_t gSink, gSinkContext;
+static volatile uint32_t gInjectMask;
 
 static int find_apid(uint32_t ppid) {
     if (!gCore || !gCnfg) return -1;
@@ -139,8 +140,9 @@ static void buttons_thread(void *argument, int result) {
         }
         const uintptr_t sink = __atomic_load_n(&gSink, __ATOMIC_ACQUIRE);
         const uintptr_t context = __atomic_load_n(&gSinkContext, __ATOMIC_ACQUIRE);
-        if (sink && (sink != last_sink || context != last_context || stable != last_sent)) {
-            const bool powerPressed = (stable & 0x2u) != 0u && (last_sent == ~0u || (last_sent & 0x2u) == 0u);
+        const uint32_t effective = stable | __atomic_load_n(&gInjectMask, __ATOMIC_ACQUIRE);
+        if (sink && (sink != last_sink || context != last_context || effective != last_sent)) {
+            const bool powerPressed = (effective & 0x2u) != 0u && (last_sent == ~0u || (last_sent & 0x2u) == 0u);
             if (powerPressed && &native_legacy_panel_off &&
                 __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u) {
                 if (IOPMrootDomain *root = IOService::getPMRootDomain()) {
@@ -148,16 +150,27 @@ static void buttons_thread(void *argument, int result) {
                     native_buttons_stats[6] = native_buttons_stats[6] + 1;
                 }
             }
-            ((void (*)(void *, uint32_t))sink)((void *)context, stable);
+            ((void (*)(void *, uint32_t))sink)((void *)context, effective);
             native_buttons_stats[1] = native_buttons_stats[1] + 1;
-            native_buttons_stats[2] = (int32_t)stable;
-            IOLog("tb128fu buttons: mask %x (pon=%02x gpio5=%02x)\n", stable, last_pon, last_gpio);
+            native_buttons_stats[2] = (int32_t)effective;
+            IOLog("tb128fu buttons: mask %x (pon=%02x gpio5=%02x)\n", effective, last_pon, last_gpio);
             last_sink = sink;
             last_context = context;
-            last_sent = stable;
+            last_sent = effective;
         }
         IOSleep(TB_BUTTONS_POLL_MS);
     }
+}
+
+extern "C" bool tb128fu_buttons_inject(uint32_t mask, uint32_t ms) {
+    if (!__atomic_load_n(&gSink, __ATOMIC_ACQUIRE)) return false;
+    if (ms < 20u) ms = 20u;
+    if (ms > 5000u) ms = 5000u;
+    __atomic_store_n(&gInjectMask, mask & 0x0fu, __ATOMIC_RELEASE);
+    IOSleep(ms);
+    __atomic_store_n(&gInjectMask, 0u, __ATOMIC_RELEASE);
+    IOSleep(30u);
+    return true;
 }
 
 extern "C" void tb128fu_buttons_probe(void) {
