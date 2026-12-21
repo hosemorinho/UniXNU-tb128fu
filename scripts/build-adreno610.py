@@ -64,14 +64,26 @@ staged_publish = out / 'NativeAdrenoPublish.cpp'
 staged_publish.write_text(publish_src)
 
 # Raise SMMU VM span capacity (131072 -> 262144) and budget (262144 -> 524288) so multi-client
-# scattered BOs + IOSurface imports never hit kIOReturnNoResources in NativeAdrenoVm::preflight.
+# scattered BOs + IOSurface imports never hit kIOReturnNoResources in NativeAdrenoVm::preflight,
+# and allocate the 5 WC kernel GPU buffers (SQE/ring/memptrs/pwrup/scratch — NOT tables_) from the
+# write-combined pool so publishMapped() stops flushing 120 KiB (~49 us) on every GPU submission.
 gpuctx_src = (driver / 'NativeAdrenoGpuContext.cpp').read_text()
-old_vm_attach = 'status=vm_.attach(io,smmu_.configHandle(),smmu_.streamsHandle(),&lower,nullptr,131072,262144);'
-new_vm_attach = 'status=vm_.attach(io,smmu_.configHandle(),smmu_.streamsHandle(),&lower,nullptr,262144,524288);'
-if old_vm_attach not in gpuctx_src:
-    sys.exit('build-adreno610.py: expected vm_.attach snippet missing from NativeAdrenoGpuContext.cpp')
+gpuctx_replacements = [
+    ('    for(unsigned i=0;!status && i<GpuBufferCount;++i)\n'
+     '        status=buffers_[i].allocate(kBytes[i],report->output_bits,true,kBytes[i]);',
+     '    for(unsigned i=0;!status && i<GpuBufferCount;++i) {\n'
+     '        status=buffers_[i].allocate(kBytes[i],report->output_bits,true,kBytes[i],native_adreno_wc_enabled!=0);\n'
+     '        if(!status && native_adreno_wc_enabled)status=buffers_[i].makeWriteCombined();\n'
+     '    }'),
+    ('status=vm_.attach(io,smmu_.configHandle(),smmu_.streamsHandle(),&lower,nullptr,131072,262144);',
+     'status=vm_.attach(io,smmu_.configHandle(),smmu_.streamsHandle(),&lower,nullptr,262144,524288);'),
+]
+for old, new in gpuctx_replacements:
+    if old not in gpuctx_src:
+        sys.exit('build-adreno610.py: expected snippet missing from NativeAdrenoGpuContext.cpp: ' + old.splitlines()[0])
+    gpuctx_src = gpuctx_src.replace(old, new, 1)
 staged_gpuctx = out / 'NativeAdrenoGpuContext.cpp'
-staged_gpuctx.write_text(gpuctx_src.replace(old_vm_attach, new_vm_attach, 1))
+staged_gpuctx.write_text(gpuctx_src)
 
 vm_src = (driver / 'NativeAdrenoVm.cpp').read_text()
 vm_replacements = [
