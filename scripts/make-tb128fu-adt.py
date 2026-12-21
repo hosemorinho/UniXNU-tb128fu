@@ -127,8 +127,8 @@ def main():
         # libMobileGestalt prefix-matches hw.product against iPhone/iPod/iPad, so the iPad identity needs both here.
         ('model', b'iPad7,1\0' if args.ipad_identity else b'tb128fu-first-boot\0'),
         *([('target-type', b'J120\0')] if args.ipad_identity else []),
-        # Root compatible strings of the board DT (lenovo,tb128fu / qcom,khaje).
-        ('compatible', b'lenovo,tb128fu\0qcom,khaje\0'),
+        # J120AP first when ipad_identity is set: VirtualAudio keys its routing database and MediaExperience its per-board tables on it.
+        ('compatible', b'J120AP\0lenovo,tb128fu\0qcom,khaje\0' if args.ipad_identity else b'lenovo,tb128fu\0qcom,khaje\0'),
         ('#address-cells', struct.pack('<I', 2)),
         ('#size-cells', struct.pack('<I', 2)),
     ], [
@@ -192,7 +192,9 @@ def main():
                             ('artwork-scale-factor', struct.pack('<I', 2)),
                             ('artwork-display-gamut', b'sRGB\0'),
                             ('compatible-device-fallback', b'iPad6,7\0'),
-                            ('thin-bezel', struct.pack('<I', 1))] if args.ipad_identity else [])]),
+                            ('product-id', bytes.fromhex('e9fefef6e6f9d12a5ba1a2551866cbbd749f0ec3')),
+                            ('thin-bezel', struct.pack('<I', 1))] if args.ipad_identity else [])],
+             [node('audio', [('wireless-splitter', struct.pack('<I', 1))])] if args.ipad_identity else []),
         node('arm-io', [('device_type', b'arm-io\0'),
                         ('#address-cells', struct.pack('<I', 2)),
                         ('#size-cells', struct.pack('<I', 2)),
