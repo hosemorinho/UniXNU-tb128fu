@@ -118,6 +118,7 @@ extern volatile int native_gpu_addon_stage __attribute__((weak_import)), native_
 extern volatile int native_staged_apps_stage __attribute__((weak_import)), native_staged_apps_dirs __attribute__((weak_import)),
     native_staged_apps_files __attribute__((weak_import)), native_staged_apps_mib __attribute__((weak_import)),
     native_staged_apps_failed __attribute__((weak_import)), native_staged_apps_error __attribute__((weak_import));
+extern volatile uint32_t native_ufs_dpu_smmu[24] __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_backlight_request[4] __attribute__((weak_import));
 extern volatile int32_t native_buttons_stats[8] __attribute__((weak_import));
@@ -488,6 +489,17 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     snprintf(row, sizeof row, "[staged-apps] st=%d dirs=%d files=%d mib=%d failed=%d err=%d",
              native_staged_apps_stage, native_staged_apps_dirs, native_staged_apps_files,
              native_staged_apps_mib, native_staged_apps_failed, native_staged_apps_error);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if (&native_ufs_dpu_smmu && (native_ufs_dpu_smmu[0] & 0x80000000u)) {
+    char row[320];
+    snprintf(row, sizeof row,
+             "[dpu smmu] hdr=%x cr0=%x idr=%x/%x | s0=%x smr=%x s2cr=%x cbar=%x cba2=%x sctlr=%x ttbr=%x/%x tcr=%x | s1=%x smr=%x s2cr=%x cbar=%x sctlr=%x fsr=%x/%x",
+             native_ufs_dpu_smmu[0], native_ufs_dpu_smmu[1], native_ufs_dpu_smmu[2], native_ufs_dpu_smmu[3],
+             native_ufs_dpu_smmu[4], native_ufs_dpu_smmu[5], native_ufs_dpu_smmu[6], native_ufs_dpu_smmu[7],
+             native_ufs_dpu_smmu[8], native_ufs_dpu_smmu[9], native_ufs_dpu_smmu[10], native_ufs_dpu_smmu[11], native_ufs_dpu_smmu[12],
+             native_ufs_dpu_smmu[13], native_ufs_dpu_smmu[14], native_ufs_dpu_smmu[15], native_ufs_dpu_smmu[16],
+             native_ufs_dpu_smmu[18], native_ufs_dpu_smmu[22], native_ufs_dpu_smmu[23]);
     at = put(out, at, cap, row, sizeof row);
   }
   if (&native_backlight_stats && native_backlight_stats[0]) {

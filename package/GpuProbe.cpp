@@ -775,7 +775,7 @@ bool naContext(Session &s) {
     native_adreno_written_imports_owned = 1;
     // The BO pool, one contiguous block taken before memory fragments (sheng-gpu-pool on the 16 GiB SM8550 board, 1536 MiB);
     // TB128FU now exposes 4.75 GiB owned RAM, so 512 MiB prevents scattered fallback BOs and BoMap span exhaustion.
-    unsigned pool = 512;
+    unsigned pool = 640;
     PE_parse_boot_argn("tb128fu-gpu-pool", &pool, sizeof pool);
     native_adreno_pool_mib = pool;
     mark(s, 81);

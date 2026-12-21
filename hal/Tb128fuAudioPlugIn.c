@@ -8,6 +8,7 @@
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -169,6 +170,8 @@ static ULONG Release(void *self) {
     return r;
 }
 
+static void startSrzlQueue(void);
+
 static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRef host) {
     (void)d;
     gHost = host;
@@ -181,6 +184,7 @@ static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRe
         diag->loads += 1u;
         diag->volume_milli = (UInt32)(gVolume * 1000.0f);
     }
+    startSrzlQueue();
     return 0;
 }
 
@@ -529,6 +533,141 @@ static OSStatus (*gRealGetSize)(AudioObjectID, const AudioObjectPropertyAddress 
 static Boolean (*gRealHas)(AudioObjectID, const AudioObjectPropertyAddress *);
 static void (*gRealThrow)(void *, void *, void (*)(void *));
 static uintptr_t gVaBase;
+static const struct mach_header_64 *gVaHeader;
+
+static void traceTag(uint32_t tag, uint32_t obj, char sc, int err) {
+    AudioObjectPropertyAddress a = {tag, (AudioObjectPropertyScope)((uint32_t)(unsigned char)sc << 24), 0};
+    traceProp(obj, &a, 0, err ? -1 : 0);
+}
+
+// iPadOS 17.7.11 (21H461) MediaExperience 'srzl' repair (verified in PaganiAudio@3d570b76):
+// MediaExperience installs its serialization listener ('srzl') once at the end of FigVAEndpointManagerCreate and ignores
+// errors. If that write lands before VirtualAudio finishes deferred init, VirtualAudio rejects all subsequent route
+// changes and keeps only its 6 special UIDs (volume HUD missing, CC slider dead, sets=0). Byte-check MXInitialize,
+// VirtualAudio LC_UUID, and both listeners before installing 'srzl' and 'rwbu'.
+static const struct {
+    uint64_t initialize;
+    uint8_t initialize_code[16];
+    uint64_t va_plugin, serial_done;
+    uint64_t serial_listener;
+    uint8_t serial_code[32];
+    uint64_t receiver_listener;
+    uint8_t receiver_code[12];
+    uint8_t va_uuid[16];
+    uint64_t va_device_manager;
+    uint32_t va_listener, va_filter;
+} kMx21H461 = {
+    .initialize = 0x19886ad24ull,
+    .initialize_code = {0xe8, 0xa6, 0x2a, 0xf0, 0x08, 0xb9, 0x47, 0xf9, 0x1f, 0x05, 0x00, 0xb1, 0x41, 0x00, 0x00, 0x54},
+    .va_plugin = 0x1edd49a7cull,
+    .serial_done = 0x1edd49a4cull,
+    .serial_listener = 0x1987aed74ull,
+    .serial_code = {0xff, 0x43, 0x01, 0xd1, 0xf4, 0x4f, 0x03, 0xa9, 0xfd, 0x7b, 0x04, 0xa9, 0xfd, 0x03, 0x01, 0x91,
+                    0xf3, 0x03, 0x00, 0xaa, 0x29, 0xf8, 0xfe, 0x97, 0xe5, 0x03, 0x00, 0xaa, 0xe8, 0x73, 0x29, 0xb0},
+    .receiver_listener = 0x1987ff4e0ull,
+    .receiver_code = {0xe0, 0x06, 0x00, 0xb0, 0x00, 0x04, 0x01, 0x91, 0xdd, 0xa3, 0x24, 0x14},
+    .va_uuid = {0x23, 0xc2, 0xd0, 0x62, 0x74, 0xb1, 0x3e, 0x5b, 0x81, 0xab, 0x64, 0x5d, 0x16, 0x58, 0xd5, 0x73},
+    .va_device_manager = 0x5ced90ull,
+    .va_listener = 0x58u,
+    .va_filter = 0x88u,
+};
+
+static int vaImageMatches(const struct mach_header_64 *h) {
+    const struct load_command *lc = (const void *)(h + 1);
+    for (uint32_t i = 0; i < h->ncmds; ++i, lc = (const void *)((const uint8_t *)lc + lc->cmdsize)) {
+        if (lc->cmd == LC_UUID) return !memcmp(((const struct uuid_command *)lc)->uuid, kMx21H461.va_uuid, 16);
+    }
+    return 0;
+}
+
+static uint32_t vaFilterMode(void) {
+    const struct mach_header_64 *h = __atomic_load_n(&gVaHeader, __ATOMIC_ACQUIRE);
+    if (!h || !vaImageMatches(h)) return 0;
+    const uint64_t mgr = *(const volatile uint64_t *)((uintptr_t)h + (uintptr_t)kMx21H461.va_device_manager);
+    const uint64_t lst = mgr ? *(const volatile uint64_t *)((uintptr_t)mgr + kMx21H461.va_listener) : 0;
+    return lst ? (*(const volatile uint32_t *)((uintptr_t)lst + kMx21H461.va_filter) & 3u) : 0;
+}
+
+static atomic_int gSrzlDone;
+static void trySrzlRepair(void) {
+    if (atomic_load(&gSrzlDone)) return;
+    const uintptr_t mask = ((uintptr_t)1 << 47) - 1u;
+    typedef OSStatus (*HalGetFn)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *);
+    typedef OSStatus (*HalSetFn)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32, const void *);
+    const HalGetFn halGetFn = (HalGetFn)((uintptr_t)dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyData") & mask);
+    const HalSetFn halSetFn = (HalSetFn)((uintptr_t)dlsym(RTLD_DEFAULT, "AudioObjectSetPropertyData") & mask);
+    const uintptr_t mxInit = (uintptr_t)dlsym(RTLD_DEFAULT, "MXInitialize") & mask;
+    if (!halGetFn || !halSetFn || !mxInit) { traceTag(0x53525a3fu /* 'SRZ?' */, 0, 'n', 1); return; }
+    if (memcmp((const void *)mxInit, kMx21H461.initialize_code, sizeof kMx21H461.initialize_code)) {
+        atomic_store(&gSrzlDone, 1);
+        traceTag(0x53525a55u /* 'SRZU' */, 0, 'x', 1);
+        return;
+    }
+    const uintptr_t slide = mxInit - (uintptr_t)kMx21H461.initialize;
+    CFStringRef bundleId = CFSTR("com.apple.audio.CoreAudio.VirtualAudio");
+    AudioObjectID va = kAudioObjectUnknown;
+    AudioValueTranslation tr = {&bundleId, sizeof bundleId, &va, sizeof va};
+    UInt32 size = sizeof tr;
+    const AudioObjectPropertyAddress pibi = {0x70696269u /* 'pibi' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    if (halGetFn(1u, &pibi, 0, NULL, &size, &tr) || !va || va == kAudioObjectUnknown) {
+        traceTag(0x53525a57u /* 'SRZW' */, 0, 'v', 0);
+        return;
+    }
+    uint64_t listener[2] = {0, 0};
+    size = sizeof listener;
+    const AudioObjectPropertyAddress srzlAddr = {0x73727a6cu /* 'srzl' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    if (halGetFn(va, &srzlAddr, 0, NULL, &size, listener) || size != sizeof listener) {
+        traceTag(0x53525a57u /* 'SRZW' */, va & 0xffu, 'q', 1);
+        return;
+    }
+    if (listener[0] || listener[1]) {
+        atomic_store(&gSrzlDone, 1);
+        traceTag(0x53525a50u /* 'SRZP' */, vaFilterMode(), 'o', 0);
+        return;
+    }
+    uint32_t rctx = 0;
+    size = sizeof rctx;
+    const AudioObjectPropertyAddress rctxAddr = {0x72637478u /* 'rctx' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    const uint32_t vaPlug = *(const volatile uint32_t *)(slide + (uintptr_t)kMx21H461.va_plugin);
+    const uint32_t serDone = *(const volatile uint32_t *)(slide + (uintptr_t)kMx21H461.serial_done) ||
+                             *(const volatile uint32_t *)(slide + (uintptr_t)kMx21H461.serial_done + 4u);
+    if (halGetFn(va, &rctxAddr, 0, NULL, &size, &rctx) || !rctx || !vaPlug || !serDone) {
+        traceTag(0x53525a57u /* 'SRZW' */, vaFilterMode(), rctx ? 'm' : 'r', 0);
+        return;
+    }
+    if (memcmp((const void *)(slide + (uintptr_t)kMx21H461.serial_listener), kMx21H461.serial_code, sizeof kMx21H461.serial_code) ||
+        memcmp((const void *)(slide + (uintptr_t)kMx21H461.receiver_listener), kMx21H461.receiver_code, sizeof kMx21H461.receiver_code)) {
+        atomic_store(&gSrzlDone, 1);
+        traceTag(0x53525a52u /* 'SRZR' */, 0, 'c', 1);
+        return;
+    }
+    const uint32_t fBefore = vaFilterMode();
+    const AudioObjectPropertyAddress rwbuAddr = {0x72776275u /* 'rwbu' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    const uint64_t serVal[2] = {(uint64_t)(slide + (uintptr_t)kMx21H461.serial_listener), 0};
+    const uint64_t rcvVal[2] = {(uint64_t)(slide + (uintptr_t)kMx21H461.receiver_listener), 0};
+    const OSStatus r1 = halSetFn(va, &srzlAddr, 0, NULL, sizeof serVal, serVal);
+    const OSStatus r2 = r1 ? 0 : halSetFn(va, &rwbuAddr, 0, NULL, sizeof rcvVal, rcvVal);
+    const uint32_t fAfter = vaFilterMode();
+    atomic_store(&gSrzlDone, 1);
+    traceTag((!r1 && !r2) ? 0x53525a44u /* 'SRZD' */ : 0x53525a46u /* 'SRZF' */, (fBefore << 4) | fAfter, 'a', (r1 || r2) ? 1 : 0);
+    os_log_error(OS_LOG_DEFAULT, "Tb128fuAudio: srzl repair r1=%d r2=%d filter %u->%u", (int)r1, (int)r2, fBefore, fAfter);
+}
+
+static void srzlRepairTimer(void *ctx) {
+    (void)ctx;
+    trySrzlRepair();
+}
+
+static void startSrzlQueue(void) {
+    static atomic_int started;
+    if (atomic_exchange(&started, 1)) return;
+    dispatch_queue_t q = dispatch_queue_create("org.unixnu.tb128fu.audio.srzl", DISPATCH_QUEUE_SERIAL);
+    if (!q) return;
+    static const unsigned kDelays[] = {2, 4, 6, 8, 12, 20, 35, 60};
+    for (unsigned i = 0; i < sizeof kDelays / sizeof kDelays[0]; ++i) {
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)kDelays[i] * (int64_t)NSEC_PER_SEC), q, NULL, srzlRepairTimer);
+    }
+}
 
 static void noteCall(AudioObjectID o, const AudioObjectPropertyAddress *a, OSStatus r) {
     const AudioObjectPropertyAddress t = {a->mSelector, a->mScope, 0};
@@ -630,6 +769,7 @@ static void imageAdded(const struct mach_header *h, intptr_t slide) {
         return;
     }
     gVaBase = (uintptr_t)h;
+    __atomic_store_n(&gVaHeader, (const struct mach_header_64 *)h, __ATOMIC_RELEASE);
     rebindVa((const struct mach_header_64 *)h, slide);
 }
 __attribute__((constructor)) static void watchAudioServer(void) {
