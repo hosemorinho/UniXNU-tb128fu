@@ -1161,7 +1161,9 @@ bool naMetal(Session &s) {
     // where the time goes. With the surfaces rendered in place (bridge patch 0010), a round of 40 home screen strokes took 47.4 ms of
     // GPU time per swap in system memory (077) and 45.3 ms in GMEM (076), against 64.0 ms before (071), though a compositor pass's
     // second color attachment, cleared and never stored, costs a full-screen clear in system memory alone.
-    accelerator->setProperty("NativeTurnipDebug", "nocb,noconform,sysmem");
+    unsigned gmem = 0;
+    PE_parse_boot_argn("tb128fu-tu-gmem", &gmem, sizeof gmem);
+    accelerator->setProperty("NativeTurnipDebug", gmem ? "nocb,noconform" : "nocb,noconform,sysmem");
     // Turnip's printed GPU trace in the render server (NativeAdrenoMetalPlugin.mm applyBoardTurnipDebug): each render pass and command
     // buffer with its GPU time, size, draw count and per-pixel load and store bytes, exported as gputrace.txt (tb128fu-072). 072: half
     // the GPU time lay outside render passes, about 4 ms before a command buffer's first pass and 3.5 ms after its last; copies and
@@ -1294,6 +1296,7 @@ constexpr GpuLevel kLevels[] = {{320, 0x21, 0x5555}, {465, 0x30, 0x7000}, {600, 
                                 {1025, 0x6b, 0xc556}, {1114, 0x74, 0x2000}};
 constexpr unsigned kLevelCount = sizeof kLevels / sizeof kLevels[0], kBootLevel = 3;
 unsigned gTopLevel;   // the highest level the RPM votes allow; 0 keeps 320 MHz and no governor
+volatile uint64_t gBoostUntilTicks;
 
 // Stage 9: votes through the RPM (RpmGlink.cpp) before the GPU is powered. The votes only go up and cover every level, so the
 // governor (dvfsThread) only reprograms PLL0: CX at TURBO_NO_CPR (what 1114.8 MHz needs), MX at TURBO (two levels above what a
@@ -1392,37 +1395,40 @@ bool setLevel(const Session &s, unsigned level) {
     return poll(c, kGfxCmd, 1, 0, 500) && locked;
 }
 
-// The governor: RBBM_STATUS sampled every millisecond, busy when any unit but the CX AHB master is (kgsl a6xx_hw_isidle); per
-// 50 samples, 35 busy or more jumps to the top level, fewer than 8 for ten windows in a row steps one level down. Row 1 every
-// 20 windows: the level, switches and failed ones, the newest window's load, ms at each level, STAY_IN_CFA.
+// The governor: RBBM_STATUS sampled every millisecond over 20 ms windows, busy when any unit but the CX AHB master is
+// (kgsl a6xx_hw_isidle); any touch/button boost or 5/20 (25%) busy jumps straight to the top level, fewer than 3/20 (15%)
+// for 40 windows in a row (800 ms) steps one level down so animations never ramp up from 320 MHz.
 void dvfsThread(void *arg, wait_result_t) {
     const Session &s = *static_cast<const Session *>(arg);
     unsigned level = kBootLevel, quiet = 0, switches = 0, failed = 0, ddrLow = ~0u, ddrHigh = 0, ddrSamples = 0;
     uint32_t levelMs[kLevelCount] = {};
     for (unsigned window = 0;; ++window) {
-        const unsigned ddr = ddrMhz();
-        if (ddr < ddrLow) ddrLow = ddr;
-        if (ddr > ddrHigh) ddrHigh = ddr;
-        ++ddrSamples;
-        if (window % 20 == 0) {
-            snprintf(tb128fu_ddr_rows[1], sizeof tb128fu_ddr_rows[1], "DDR now %u MHz | low %u high %u of %u samples, 50 ms apart",
-                ddr, ddrLow, ddrHigh, ddrSamples);
+        if (window % 2 == 0) {
+            const unsigned ddr = ddrMhz();
+            if (ddr < ddrLow) ddrLow = ddr;
+            if (ddr > ddrHigh) ddrHigh = ddr;
+            ++ddrSamples;
+        }
+        if (window % 50 == 0) {
+            snprintf(tb128fu_ddr_rows[1], sizeof tb128fu_ddr_rows[1], "DDR now %u MHz | low %u high %u of %u samples, 40 ms apart",
+                ddrMhz(), ddrLow, ddrHigh, ddrSamples);
             ddrLow = ~0u; ddrHigh = 0; ddrSamples = 0;
         }
         unsigned busy = 0;
-        for (unsigned i = 0; i < 50; ++i) {busy += (gr(s, 0x210) & 0x00fffffeu) != 0; IOSleep(1);}
+        for (unsigned i = 0; i < 20; ++i) {busy += (gr(s, 0x210) & 0x00fffffeu) != 0; IOSleep(1);}
+        const bool boosted = mach_absolute_time() < __atomic_load_n(&gBoostUntilTicks, __ATOMIC_ACQUIRE);
         unsigned target = level;
-        if (busy >= 35) {target = gTopLevel; quiet = 0;}
-        else if (busy < 8) {if (++quiet >= 10 && level) {target = level - 1; quiet = 0;}}
+        if (boosted || busy >= 5) {target = gTopLevel; quiet = 0;}
+        else if (busy < 3) {if (++quiet >= 40 && level) {target = level - 1; quiet = 0;}}
         else quiet = 0;
         if (target != level) {
             if (setLevel(s, target)) {level = target; ++switches;} else ++failed;
         }
-        levelMs[level] += 50;
-        if (window % 20 == 0)
+        levelMs[level] += 20;
+        if (window % 50 == 0)
             snprintf(tb128fu_gpu_dvfs[1], sizeof tb128fu_gpu_dvfs[1],
                 "GPU dvfs now %u MHz | sw %u fail %u | busy %u%% | ms 320:%u 465:%u 600:%u 785:%u 1025:%u 1114:%u | cfa%u",
-                unsigned(kLevels[level].mhz), switches, failed, busy * 2, levelMs[0], levelMs[1], levelMs[2], levelMs[3], levelMs[4],
+                unsigned(kLevels[level].mhz), switches, failed, busy * 5, levelMs[0], levelMs[1], levelMs[2], levelMs[3], levelMs[4],
                 levelMs[5],
                 (rd(s.gpucc, kPllTest) >> 16) & 1);
     }
@@ -1432,6 +1438,16 @@ void startDvfs(Session &s) {
     if (kernel_thread_start(dvfsThread, &s, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
 }  // namespace
+
+extern "C" void tb128fu_gpu_dvfs_boost(uint32_t hold_ms) {
+    if (!gTopLevel || !hold_ms) return;
+    if (hold_ms > 5000u) hold_ms = 5000u;
+    uint64_t delta = 0;
+    nanoseconds_to_absolutetime(uint64_t(hold_ms) * 1000000ULL, &delta);
+    const uint64_t until = mach_absolute_time() + delta;
+    uint64_t cur = __atomic_load_n(&gBoostUntilTicks, __ATOMIC_RELAXED);
+    while (until > cur && !__atomic_compare_exchange_n(&gBoostUntilTicks, &cur, until, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
 
 static void gpuThread(void *, wait_result_t) {
     Session *s = static_cast<Session *>(IOMallocType(Session));

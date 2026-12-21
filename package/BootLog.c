@@ -527,7 +527,7 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
           const uint32_t obj = info >> 24, kind = info & 0xfu;
           const char sc = (char)((info >> 16) & 0xffu);
           if (kind & 8u) {
-            pos += snprintf(row + pos, sizeof row - (size_t)pos, " T:%x", sel);
+            pos += snprintf(row + pos, sizeof row - (size_t)pos, (kind & 2u) ? " E:%x" : " T:%x", sel);
           } else {
             const char tag = (char)((kind & 4u) ? 'V' : (kind & 1u) ? ((kind & 2u) ? 'S' : 's') : ((kind & 2u) ? 'G' : 'g'));
             pos += snprintf(row + pos, sizeof row - (size_t)pos, " %c%c%c%c%u%c%c",

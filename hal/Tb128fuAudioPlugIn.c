@@ -552,8 +552,23 @@ static Boolean hookHas(AudioObjectID o, const AudioObjectPropertyAddress *a) {
 static void hookThrow(void *thrown, void *type, void (*destroy)(void *)) {
     const uintptr_t at = (uintptr_t)__builtin_return_address(0) - gVaBase;
     const UInt32 first = thrown ? *(const UInt32 *)thrown : 0;
-    const AudioObjectPropertyAddress t = {(UInt32)at, kAudioObjectPropertyScopeGlobal, 0};
-    traceProp(0, &t, 8, (OSStatus)(first | 1u));
+    TbAudioTrace *tr = tracePtr();
+    if (tr) {
+        const UInt32 n = tr->count;
+        if (n + 1u < TB_AUDIO_TRACE_SLOTS) {
+            bool dup = false;
+            for (UInt32 i = 0; i < n; ++i) {
+                if (tr->entry[i][0] == (UInt32)at && tr->entry[i][1] == 8u) { dup = true; break; }
+            }
+            if (!dup) {
+                tr->entry[n][0] = (UInt32)at;
+                tr->entry[n][1] = 8u;
+                tr->entry[n + 1u][0] = first;
+                tr->entry[n + 1u][1] = 10u;
+                tr->count = n + 2u;
+            }
+        }
+    }
     __attribute__((musttail)) return gRealThrow(thrown, type, destroy);
 }
 

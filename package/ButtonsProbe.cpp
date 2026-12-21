@@ -18,6 +18,7 @@ extern "C" {
 uint64_t ml_io_map(uint64_t phys_addr, uint64_t size);
 void IOSleep(unsigned milliseconds);
 extern volatile uint32_t native_legacy_panel_off __attribute__((weak_import));
+void tb128fu_gpu_dvfs_boost(uint32_t hold_ms) __attribute__((weak_import));
 // [0] ready, [1] state changes, [2] current mask, [3] last pon_rt_sts, [4] last gpio5_rt_sts,
 // [5] SPMI read errors, [6] power-key wake user-activity nudges, [7] sink attached.
 volatile int32_t native_buttons_stats[8];
@@ -142,6 +143,7 @@ static void buttons_thread(void *argument, int result) {
         const uintptr_t context = __atomic_load_n(&gSinkContext, __ATOMIC_ACQUIRE);
         const uint32_t effective = stable | __atomic_load_n(&gInjectMask, __ATOMIC_ACQUIRE);
         if (sink && (sink != last_sink || context != last_context || effective != last_sent)) {
+            if (effective && &tb128fu_gpu_dvfs_boost) tb128fu_gpu_dvfs_boost(1500);
             const bool powerPressed = (effective & 0x2u) != 0u && (last_sent == ~0u || (last_sent & 0x2u) == 0u);
             if (powerPressed && &native_legacy_panel_off &&
                 __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0u) {

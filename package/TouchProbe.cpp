@@ -28,6 +28,7 @@ extern const uint32_t native_touch_firmware_size;
 extern volatile uint32_t native_touch_seq, native_touch_count;
 extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
 void native_touch_published(void);
+void tb128fu_gpu_dvfs_boost(uint32_t hold_ms) __attribute__((weak_import));
 }
 
 extern "C" {
@@ -371,6 +372,7 @@ void trackStrokes(unsigned count, const hx_point *p) {
 // The finger set in the digitizer's units (x 0..30480 across the panel's 1200 pixels, y 0..20320 across its 2000), under the
 // sequence lock TouchState.cpp describes, then the HID input's notification.
 void publish(unsigned count, const hx_point *p) {
+    if (count && &tb128fu_gpu_dvfs_boost) tb128fu_gpu_dvfs_boost(1500);
     trackStrokes(count, p);
     native_touch_seq = native_touch_seq + 1;
     __asm__ volatile("dmb ish" ::: "memory");
