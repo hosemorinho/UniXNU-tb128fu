@@ -119,6 +119,9 @@ extern volatile int native_staged_apps_stage __attribute__((weak_import)), nativ
     native_staged_apps_files __attribute__((weak_import)), native_staged_apps_mib __attribute__((weak_import)),
     native_staged_apps_failed __attribute__((weak_import)), native_staged_apps_error __attribute__((weak_import));
 extern volatile uint32_t native_ufs_dpu_smmu[24] __attribute__((weak_import));
+extern volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
+extern volatile uint32_t native_ufs_dpu_check[8] __attribute__((weak_import));
+extern volatile uint32_t native_legacy_direct[16] __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_backlight_request[4] __attribute__((weak_import));
 extern volatile int32_t native_buttons_stats[8] __attribute__((weak_import));
@@ -500,6 +503,18 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_ufs_dpu_smmu[8], native_ufs_dpu_smmu[9], native_ufs_dpu_smmu[10], native_ufs_dpu_smmu[11], native_ufs_dpu_smmu[12],
              native_ufs_dpu_smmu[13], native_ufs_dpu_smmu[14], native_ufs_dpu_smmu[15], native_ufs_dpu_smmu[16],
              native_ufs_dpu_smmu[18], native_ufs_dpu_smmu[22], native_ufs_dpu_smmu[23]);
+    at = put(out, at, cap, row, sizeof row);
+  }
+  if ((&native_ufs_dpu_state && native_ufs_dpu_state) || (&native_legacy_direct && (native_legacy_direct[0] || native_legacy_direct[9] || native_legacy_direct[11]))) {
+    char row[320];
+    const uint32_t st = &native_ufs_dpu_state ? native_ufs_dpu_state : 0;
+    const volatile uint32_t *c = &native_ufs_dpu_check ? native_ufs_dpu_check : NULL;
+    const volatile uint32_t *d = &native_legacy_direct ? native_legacy_direct : NULL;
+    snprintf(row, sizeof row,
+             "[dpu direct] st=%x chk=%x/%x/%x/%x/%x/%x/%x/%x | flip=%u map=%u/%u slow=%u max=%u tot=%u free=%u fb=%u boot=%u | v0=%x/%x d0=%x/%x ctl=%x/%x p=%u",
+             st, c ? c[0] : 0, c ? c[1] : 0, c ? c[2] : 0, c ? c[3] : 0, c ? c[4] : 0, c ? c[5] : 0, c ? c[6] : 0, c ? c[7] : 0,
+             d ? d[0] : 0, d ? d[1] : 0, d ? d[2] : 0, d ? d[3] : 0, d ? d[4] : 0, d ? d[5] : 0, d ? d[6] : 0, d ? d[7] : 0, d ? d[8] : 0,
+             d ? d[9] : 0, d ? d[10] : 0, d ? d[11] : 0, d ? d[12] : 0, d ? d[13] : 0, d ? d[14] : 0, d ? d[15] : 0);
     at = put(out, at, cap, row, sizeof row);
   }
   if (&native_backlight_stats && native_backlight_stats[0]) {

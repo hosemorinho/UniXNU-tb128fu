@@ -589,8 +589,106 @@ static uint32_t vaFilterMode(void) {
 }
 
 static atomic_int gSrzlDone;
+static atomic_int gRouteProbed;
+static void probeRouteOnce(void) {
+    if (atomic_exchange(&gRouteProbed, 1)) return;
+    const uintptr_t mask = ((uintptr_t)1 << 47) - 1u;
+    typedef OSStatus (*HalGetFn)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *);
+    typedef Boolean (*HalHasFn)(AudioObjectID, const AudioObjectPropertyAddress *);
+    const HalGetFn halGetFn = (HalGetFn)((uintptr_t)dlsym(RTLD_DEFAULT, "AudioObjectGetPropertyData") & mask);
+    const HalHasFn halHasFn = (HalHasFn)((uintptr_t)dlsym(RTLD_DEFAULT, "AudioObjectHasProperty") & mask);
+    if (!halGetFn || !halHasFn) return;
+    AudioObjectID ids[32];
+    UInt32 size = sizeof ids;
+    const AudioObjectPropertyAddress devsAddr = {0x64657623u /* 'dev#' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    const uint32_t ndevs = halGetFn(1u, &devsAddr, 0, NULL, &size, ids) ? 0u : (size / (UInt32)sizeof(AudioObjectID));
+    const AudioObjectPropertyAddress duidAddr = {0x64756964u /* 'duid' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    CFStringRef ourUid = CFSTR(kDeviceUID);
+    AudioObjectID ours = kAudioObjectUnknown;
+    AudioValueTranslation tr = {&ourUid, sizeof ourUid, &ours, sizeof ours};
+    size = sizeof tr;
+    if (halGetFn(1u, &duidAddr, 0, NULL, &size, &tr)) ours = kAudioObjectUnknown;
+    CFStringRef vadUid = CFSTR("VirtualAudioDevice_Default");
+    AudioObjectID vad = kAudioObjectUnknown;
+    AudioValueTranslation tr2 = {&vadUid, sizeof vadUid, &vad, sizeof vad};
+    size = sizeof tr2;
+    if (halGetFn(1u, &duidAddr, 0, NULL, &size, &tr2)) vad = kAudioObjectUnknown;
+    CFStringRef vaBid = CFSTR("com.apple.audio.CoreAudio.VirtualAudio");
+    AudioObjectID va = kAudioObjectUnknown;
+    AudioValueTranslation tr3 = {&vaBid, sizeof vaBid, &va, sizeof va};
+    size = sizeof tr3;
+    const AudioObjectPropertyAddress pibiAddr = {0x70696269u /* 'pibi' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    if (halGetFn(1u, &pibiAddr, 0, NULL, &size, &tr3)) va = kAudioObjectUnknown;
+    char hog = '?';
+    if (ours && ours != kAudioObjectUnknown) {
+        pid_t owner = 0;
+        size = sizeof owner;
+        const AudioObjectPropertyAddress hogAddr = {0x6f696e6bu /* 'oink' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+        if (!halGetFn(ours, &hogAddr, 0, NULL, &size, &owner) && size == sizeof owner) {
+            hog = (owner == getpid()) ? 'H' : (owner == -1 ? 'h' : 'x');
+        }
+    }
+    int vold = 0;
+    if (ours && ours != kAudioObjectUnknown) {
+        const AudioObjectPropertyAddress voldAddr = {0x766f6c64u /* 'vold' */, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+        vold = halHasFn(ours, &voldAddr) ? 1 : 0;
+    }
+    UInt32 vcsp = 0;
+    OSStatus vcspR = -1;
+    if (vad && vad != kAudioObjectUnknown) {
+        size = sizeof vcsp;
+        const AudioObjectPropertyAddress vcspAddr = {0x76637370u /* 'vcsp' */, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+        vcspR = halGetFn(vad, &vcspAddr, 0, NULL, &size, &vcsp);
+    }
+    uint32_t conn = 0, hasPtbo = 0, active = 0;
+    if (va && va != kAudioObjectUnknown) {
+        CFTypeRef list = NULL;
+        size = sizeof list;
+        const AudioObjectPropertyAddress prtsAddr = {0x70727473u /* 'prts' */, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+        if (!halGetFn(va, &prtsAddr, 0, NULL, &size, &list) && list) {
+            if (CFGetTypeID(list) == CFArrayGetTypeID()) {
+                const CFIndex n = CFArrayGetCount(list);
+                conn = (uint32_t)n;
+                for (CFIndex k = 0; k < n && k < 16; ++k) {
+                    CFNumberRef num = CFArrayGetValueAtIndex(list, k);
+                    SInt32 port = 0;
+                    UInt32 ptype = 0;
+                    size = sizeof ptype;
+                    const AudioObjectPropertyAddress ptypAddr = {0x70747970u /* 'ptyp' */, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+                    if (num && CFGetTypeID(num) == CFNumberGetTypeID() && CFNumberGetValue(num, kCFNumberSInt32Type, &port) && port &&
+                        !halGetFn((AudioObjectID)port, &ptypAddr, 0, NULL, &size, &ptype) && ptype == 0x7074626fu /* 'ptbo' */) {
+                        hasPtbo = 1;
+                    }
+                }
+            }
+            CFRelease(list);
+        }
+        CFTypeRef alist = NULL;
+        size = sizeof alist;
+        const AudioObjectPropertyAddress aprcAddr = {0x61707263u /* 'aprc' */, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
+        if (!halGetFn(va, &aprcAddr, 0, NULL, &size, &alist) && alist) {
+            if (CFGetTypeID(alist) == CFArrayGetTypeID()) {
+                for (CFIndex i = 0; i < CFArrayGetCount(alist); ++i) {
+                    CFDictionaryRef d = CFArrayGetValueAtIndex(alist, i);
+                    if (!d || CFGetTypeID(d) != CFDictionaryGetTypeID()) continue;
+                    CFStringRef uid = CFDictionaryGetValue(d, CFSTR("device UID"));
+                    CFArrayRef ports = CFDictionaryGetValue(d, CFSTR("output ports"));
+                    if (uid && CFGetTypeID(uid) == CFStringGetTypeID() && !CFStringCompare(uid, CFSTR("VirtualAudioDevice_Default"), 0) &&
+                        ports && CFGetTypeID(ports) == CFArrayGetTypeID()) {
+                        active = (uint32_t)CFArrayGetCount(ports);
+                        break;
+                    }
+                }
+            }
+            CFRelease(alist);
+        }
+    }
+    traceTag(0x50445600u /* 'PDV\0' */ | (uint32_t)((ndevs < 10 ? '0' + ndevs : '+')), (ours && ours != kAudioObjectUnknown) ? 1u : 0u, hog, vold ? 0 : 1);
+    traceTag(0x50504300u /* 'PPC\0' */ | (uint32_t)((conn < 10 ? '0' + conn : '+')), active, hasPtbo ? 'T' : 't', (vcspR || !vcsp) ? 1 : 0);
+    traceTag(0x50564300u /* 'PVC\0' */ | (uint32_t)((vcsp & 0xffu)), (vad && vad != kAudioObjectUnknown) ? (vcsp ? 1u : 0u) : 9u, vcspR ? 'E' : 'O', vcspR ? 1 : 0);
+}
 static void trySrzlRepair(void) {
-    if (atomic_load(&gSrzlDone)) return;
+    if (atomic_load(&gSrzlDone)) { probeRouteOnce(); return; }
     const uintptr_t mask = ((uintptr_t)1 << 47) - 1u;
     typedef OSStatus (*HalGetFn)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *);
     typedef OSStatus (*HalSetFn)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32, const void *);
