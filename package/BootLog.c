@@ -115,6 +115,9 @@ extern volatile int native_gpu_addon_stage __attribute__((weak_import)), native_
     native_gpu_addon2_stage __attribute__((weak_import)), native_gpu_addon2_status __attribute__((weak_import)),
     native_gpu_addon3_stage __attribute__((weak_import)), native_gpu_addon3_status __attribute__((weak_import)),
     native_gpu_addon4_stage __attribute__((weak_import)), native_gpu_addon4_status __attribute__((weak_import));
+extern volatile int native_staged_apps_stage __attribute__((weak_import)), native_staged_apps_dirs __attribute__((weak_import)),
+    native_staged_apps_files __attribute__((weak_import)), native_staged_apps_mib __attribute__((weak_import)),
+    native_staged_apps_failed __attribute__((weak_import)), native_staged_apps_error __attribute__((weak_import));
 extern volatile int32_t native_backlight_stats[16] __attribute__((weak_import));
 extern volatile int32_t native_backlight_request[4] __attribute__((weak_import));
 extern volatile int32_t native_buttons_stats[8] __attribute__((weak_import));
@@ -480,6 +483,13 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              &native_gpu_addon4_status ? (unsigned)native_gpu_addon4_status : 0u);
     at = put(out, at, cap, row, sizeof row);
   }
+  if (&native_staged_apps_stage && native_staged_apps_stage) {
+    char row[140];
+    snprintf(row, sizeof row, "[staged-apps] st=%d dirs=%d files=%d mib=%d failed=%d err=%d",
+             native_staged_apps_stage, native_staged_apps_dirs, native_staged_apps_files,
+             native_staged_apps_mib, native_staged_apps_failed, native_staged_apps_error);
+    at = put(out, at, cap, row, sizeof row);
+  }
   if (&native_backlight_stats && native_backlight_stats[0]) {
     char row[220];
     snprintf(row, sizeof row, "[backlight] st=%d req=%d lvl=%d init=%d r1011=%04x id=%06x en=%d(off=%d/on=%d) disp_off=%d err=%d/%x xfer=%d last=%d/%dms",
@@ -508,21 +518,22 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
              native_audio_service[5], d[0], d[1], d[2], d[3], d[4], d[5], (int32_t)d[6], d[7]);
     at = put(out, at, cap, row, sizeof row);
     if (&tb128fu_audio_trace_copy) {
-      uint32_t tr[64][2];
-      const uint32_t tn = tb128fu_audio_trace_copy(tr, 64u);
-      if (tn) {
-        size_t pos = (size_t)snprintf(row, sizeof row, "[audio-trace] n=%u", tn);
-        for (uint32_t i = 0; i < tn && pos + 20 < sizeof row; ++i) {
+      uint32_t tr[128][2];
+      const uint32_t tn = tb128fu_audio_trace_copy(tr, 128u);
+      for (uint32_t first = 0; first < tn; first += 20u) {
+        int pos = snprintf(row, sizeof row, "[audio-trace %u/%u]", first, tn);
+        for (uint32_t i = first; i < tn && i < first + 20u && pos > 0 && pos < (int)sizeof row - 14; ++i) {
           const uint32_t sel = tr[i][0], info = tr[i][1];
           const uint32_t obj = info >> 24, kind = info & 0xfu;
           const char sc = (char)((info >> 16) & 0xffu);
           if (kind & 8u) {
-            pos += (size_t)snprintf(row + pos, sizeof row - pos, " T:%x", sel);
-          } else if (kind & 6u) {
-            pos += (size_t)snprintf(row + pos, sizeof row - pos, " %u%c%c%c%c%c:%u", obj,
-                                    (sc >= 32 && sc < 127) ? sc : '?',
-                                    (char)((sel >> 24) & 0xffu), (char)((sel >> 16) & 0xffu),
-                                    (char)((sel >> 8) & 0xffu), (char)(sel & 0xffu), kind);
+            pos += snprintf(row + pos, sizeof row - (size_t)pos, " T:%x", sel);
+          } else {
+            const char tag = (char)((kind & 4u) ? 'V' : (kind & 1u) ? ((kind & 2u) ? 'S' : 's') : ((kind & 2u) ? 'G' : 'g'));
+            pos += snprintf(row + pos, sizeof row - (size_t)pos, " %c%c%c%c%u%c%c",
+                            (char)((sel >> 24) & 0xffu), (char)((sel >> 16) & 0xffu),
+                            (char)((sel >> 8) & 0xffu), (char)(sel & 0xffu),
+                            obj, (sc >= 32 && sc < 127) ? sc : '?', tag);
           }
         }
         at = put(out, at, cap, row, sizeof row);
