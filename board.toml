@@ -158,7 +158,7 @@ volume = "TB128FUESP"
 # 192 MiB and 89 MiB ramdisks both made `fastboot boot` return to fastboot,
 # while a 1.2 MiB image started; flashed to boot_a, a 57 MiB payload starts. 72 MiB holds the 52.6 MiB kernel, the packed
 # Data seed, the owner trust bundle and the 12.1 MiB GPU addon (make-gpu-addon.py: plugin, Turnip, adrenoprobed).
-size_mib = 72
+size_mib = 80
 # UniXNU menu countdown. 10 s gave the first hardware test time to see the menu; during the reset-probe bisection it is
 # 2 s, because a probe reset boots the image again until slot a runs out of its 7 retries and ABL stops in fastboot.
 timeout = 2
