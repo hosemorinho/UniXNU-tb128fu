@@ -17,9 +17,41 @@ driver = ROOT / 'drivers/Adreno610'
 sources = sorted((ROOT / 'kits/ArmSmmu4K').glob('ArmSmmu4K*.c')) + [ROOT / 'kits/AdrenoPM4/AdrenoPM4.c']
 # The GPU half of NativeAdreno. Left out: the GMU and its platform nodes, the HFI firmware path, the service that starts
 # them (NativeAdrenoService.cpp) and its board glue, and the accelerator (built staged by build-adreno740-accelerator.py).
-# Stage a patched NativeAdrenoPublish.cpp expanding simultaneous Metal client slots from 4 to 9
-# (1 x 640 MiB for backboardd + 8 x 168 MiB for SpringBoard/Widgets/PosterBoard/iconservicesagent/apps)
-# inside the existing 2 GiB SMMU aperture (0x04000000..0x80000000) without modifying the Adreno610 submodule.
+# Stage patched NativeAdrenoPublish.cpp expanding simultaneous Metal client slots from 4 to 9
+# (1 x 768 MiB for backboardd + 8 x 384 MiB for SpringBoard/Widgets/PosterBoard/iconservicesagent/apps)
+# inside an expanded 3968 MiB (0xF8000000) 32-bit SMMU lower aperture without modifying the Adreno610 submodule.
+# Also stage NativeAdrenoSmmuContext.h/.cpp, NativeAdrenoGmuContext.h, and NativeAdrenoGpuContext.h so every
+# object in libAdreno610.a agrees on MaxLeaves=1<<20, GpuApertureBytes=0xF8000000, and TablePages=1989.
+smmu_hdr = (driver / 'NativeAdrenoSmmuContext.h').read_text()
+old_max_leaves = '    enum : size_t {MaxLeaves=size_t(1)<<19};'
+new_max_leaves = '    enum : size_t {MaxLeaves=size_t(1)<<20};'
+if old_max_leaves not in smmu_hdr:
+    sys.exit('build-adreno610.py: expected MaxLeaves snippet missing from NativeAdrenoSmmuContext.h')
+(out / 'NativeAdrenoSmmuContext.h').write_text(smmu_hdr.replace(old_max_leaves, new_max_leaves, 1))
+(out / 'NativeAdrenoGmuContext.h').write_text((driver / 'NativeAdrenoGmuContext.h').read_text())
+
+smmu_src = (driver / 'NativeAdrenoSmmuContext.cpp').read_text()
+smmu_src += '\nstatic_assert(NativeAdrenoSmmuContext::MaxLeaves == (size_t(1)<<20), "staged MaxLeaves mismatch");\n'
+staged_smmuctx = out / 'NativeAdrenoSmmuContext.cpp'
+staged_smmuctx.write_text(smmu_src)
+
+gpuctx_hdr = (driver / 'NativeAdrenoGpuContext.h').read_text()
+gpuctx_hdr_replacements = [
+    ('#include "NativeAdrenoGmuContext.h"',
+     '#include "NativeAdrenoSmmuContext.h"\n#include "NativeAdrenoGmuContext.h"'),
+    ('    GpuScratchIova=0x302000, GpuApertureBytes=0x80000000',
+     '    GpuScratchIova=0x302000, GpuApertureBytes=0xF8000000'),
+    ('    uint32_t alias_scratch_[NativeAdrenoSmmuContext::MaxLeaves/2];',
+     '    uint32_t alias_scratch_[size_t(1)<<18];'),
+    ('    enum : size_t {TablePages=1027};',
+     '    enum : size_t {TablePages=1989};'),
+]
+for old, new in gpuctx_hdr_replacements:
+    if old not in gpuctx_hdr:
+        sys.exit('build-adreno610.py: expected snippet missing from NativeAdrenoGpuContext.h: ' + old)
+    gpuctx_hdr = gpuctx_hdr.replace(old, new, 1)
+(out / 'NativeAdrenoGpuContext.h').write_text(gpuctx_hdr)
+
 publish_src = (driver / 'NativeAdrenoPublish.cpp').read_text()
 publish_replacements = [
     ('struct NativeAdrenoClientRecord native_adreno_client_log[8];',
@@ -31,9 +63,9 @@ publish_replacements = [
      '    {0x20000000ull,0x40000000ull},{0x60000000ull,0x0AAA9000ull},{0x6AAA9000ull,0x0AAA9000ull},{0x75552000ull,0x0AAA9000ull}};',
      'enum : unsigned {NativeAdrenoMaxClients=9};\n'
      'static const struct {uint64_t start,bytes;} kClientWindows[NativeAdrenoMaxClients]={\n'
-     '    {0x04000000ull,0x28000000ull},\n'
-     '    {0x2C000000ull,0x0A800000ull},{0x36800000ull,0x0A800000ull},{0x41000000ull,0x0A800000ull},{0x4B800000ull,0x0A800000ull},\n'
-     '    {0x56000000ull,0x0A800000ull},{0x60800000ull,0x0A800000ull},{0x6B000000ull,0x0A800000ull},{0x75800000ull,0x0A800000ull}};'),
+     '    {0x04000000ull,0x30000000ull},\n'
+     '    {0x34000000ull,0x18000000ull},{0x4C000000ull,0x18000000ull},{0x64000000ull,0x18000000ull},{0x7C000000ull,0x18000000ull},\n'
+     '    {0x94000000ull,0x18000000ull},{0xAC000000ull,0x18000000ull},{0xC4000000ull,0x18000000ull},{0xDC000000ull,0x18000000ull}};'),
     ('    bool live_=false;\n'
      '    bool handoffOnly_=false;',
      '    bool live_=false;\n'
@@ -106,6 +138,11 @@ for old, new in gpuctx_replacements:
         sys.exit('build-adreno610.py: expected snippet missing from NativeAdrenoGpuContext.cpp: ' + old.splitlines()[0])
     gpuctx_src = gpuctx_src.replace(old, new, 1)
 staged_gpuctx = out / 'NativeAdrenoGpuContext.cpp'
+gpuctx_src += (
+    '\nstatic_assert(NativeAdrenoSmmuContext::MaxLeaves == (size_t(1)<<20) && '
+    'GpuApertureBytes == 0xF8000000ull && NativeAdrenoGpuContext::TablePages == 1989, '
+    '"staged GPU aperture mismatch");\n'
+)
 staged_gpuctx.write_text(gpuctx_src)
 
 vm_src = (driver / 'NativeAdrenoVm.cpp').read_text()
@@ -128,6 +165,7 @@ staged_map = {
     'NativeAdrenoPublish': staged_publish,
     'NativeAdrenoMemory': staged_mem,
     'NativeAdrenoGpuContext': staged_gpuctx,
+    'NativeAdrenoSmmuContext': staged_smmuctx,
     'NativeAdrenoVm': staged_vm,
 }
 sources += [staged_map.get(name, driver / (name + '.cpp')) for name in (
@@ -153,7 +191,7 @@ for source in sources:
         elif not value.startswith('-W') and value not in ('-MD', '-MP'):
             command.append(value)
         i += 1
-    command += ['-I', str(ROOT / 'kits/AdrenoPM4'), '-I', str(ROOT / 'kits/ArmSmmu4K'), '-I', str(ROOT / '.cache/xnu-work/osfmk'),
+    command += ['-I', str(out), '-I', str(ROOT / 'kits/AdrenoPM4'), '-I', str(ROOT / 'kits/ArmSmmu4K'), '-I', str(ROOT / '.cache/xnu-work/osfmk'),
                 '-I', str(driver), '-Wall', '-Wextra', '-Werror',
                 '-Wno-unused-parameter', '-Wno-incompatible-sysroot', '-Wno-c99-designator',
                 '-Wno-reorder-init-list', '-Wno-deprecated-enum-enum-conversion',

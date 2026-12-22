@@ -743,8 +743,8 @@ NativeAdrenoTimeIo gTimerIo;
 // NativeAdreno's SQE buffer at 0x100000), the UCHE trap base of a6xx (adreno_gpu.c), the client VA window above the kernel
 // buffers and below the 2 GiB aperture, and the DT's UBWC facts (qcom,ubwc-mode 1 = UBWC 1.0, qcom,highest-bank-bit 14; the
 // display side's swizzle 0x7; macrotile mode 0 as mainline's RBBM_NC_MODE_CNTL default).
-const NativeAdrenoAbiDeviceInfo kDeviceInfo = {0x06010001u, 0x21000u, 0x1000000ull, 0x1fffffffff000ull, 0x20000000ull,
-                                               0x60000000ull, 14, 7, 0, 1, NativeAdrenoDeviceClientIova, 0};
+const NativeAdrenoAbiDeviceInfo kDeviceInfo = {0x06010001u, 0x21000u, 0x1000000ull, 0x1fffffffff000ull, 0x04000000ull,
+                                               0xF0000000ull, 14, 7, 0, 1, NativeAdrenoDeviceClientIova, 0};
 
 uint32_t smmuBank0(const Session &s) {
     // IDR1: PAGESIZE (bit 31) and NUMPAGENDXB (bits 30:28): the context banks start after 2^(NUMPAGENDXB + 1) pages.
@@ -780,7 +780,7 @@ bool naContext(Session &s) {
     native_adreno_readonly_imports_owned = roOwned;
     // The BO pool, one contiguous block taken before memory fragments (sheng-gpu-pool on the 16 GiB SM8550 board, 1536 MiB);
     // TB128FU now exposes 4.75 GiB owned RAM, so 512 MiB prevents scattered fallback BOs and BoMap span exhaustion.
-    unsigned pool = 640;
+    unsigned pool = 768;
     PE_parse_boot_argn("tb128fu-gpu-pool", &pool, sizeof pool);
     native_adreno_pool_mib = pool;
     mark(s, 81);
@@ -995,7 +995,7 @@ bool naPublish(Session &s) {
     n[26] = uint32_t(gSubmit->attach(vm, gRing));
     gTimerIo = NativeAdrenoTimeIo{&s, naTimerRead};
     n[27] = uint32_t(gTimer->attach(&gTimerIo, NativeAdrenoTimeCp));
-    n[28] = uint32_t(native_adreno_publish(vm, gSubmit, gRing, &gClock, n[27] ? nullptr : gTimer, &kDeviceInfo, 31,
+    n[28] = uint32_t(native_adreno_publish(vm, gSubmit, gRing, &gClock, n[27] ? nullptr : gTimer, &kDeviceInfo, 32,
                                            s.report.output_bits));
     rows(s);
     if (n[26] || n[28]) {fail(89, int(n[26] ? n[26] : n[28])); return false;}
