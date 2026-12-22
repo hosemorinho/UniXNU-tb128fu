@@ -110,7 +110,7 @@ static int init_one(Aw88266Quad *q, Aw88266Dev *d) {
 
     uint16_t ef = 0;
     if (dev_read16(q, d, AW88266_REG_EFVER, &ef) == 0) {
-        const uint16_t hi = (uint16_t)((~(ef >> 13)) & 0x7u);
+        const uint16_t hi = (uint16_t)((~((uint32_t)ef >> 13)) & 0x7u);
         d->efver_wa = !(((ef & 0x1c00u) == 0x1c00u) || (hi == 0u));
     }
 

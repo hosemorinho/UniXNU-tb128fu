@@ -8,9 +8,9 @@
 //      APCS IPC 0x0f111008 bit 8).
 //   4. LPI Pinctrl (0x0a7c0000) Primary TDM1 GPIO 6/7/8/9 -> func2, Apps SMMU (0x0c600000) Audio SID 0x1c1 bypass,
 //      Q6AFE (0x9000, 4ch S32_LE @ 48 kHz / 6.144 MHz) -> Q6ADM (0x10314) -> Q6ASM (0x10be4) DMA playback loop.
+#include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
-#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <libkern/c++/OSSharedPtr.h>
@@ -18,7 +18,6 @@
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "GeniI2c.h"
