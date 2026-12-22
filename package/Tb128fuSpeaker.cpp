@@ -701,8 +701,8 @@ void speakerThread(void *, wait_result_t) {
 extern "C" void tb128fu_speaker_probe(void) {
     static bool started;
     if (started) return;
-    unsigned enabled = 1u;
-    if (PE_parse_boot_argn("tb128fu-speaker", &enabled, sizeof enabled) && !enabled) return;
+    unsigned enabled = 0u;
+    if (!PE_parse_boot_argn("tb128fu-speaker", &enabled, sizeof enabled) || !enabled) return;
     started = true;
     thread_t t = nullptr;
     if (kernel_thread_start(speakerThread, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
