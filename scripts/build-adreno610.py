@@ -55,6 +55,8 @@ publish_replacements = [
      '    IOLockLock(g.lock);'),
     ('    NativeAdrenoMemory *backing=live_?core_->memoryForToken(type):nullptr;',
      '    NativeAdrenoMemory *backing=(live_ && !closing_)?core_->memoryForToken(type):nullptr;'),
+    ('        while(removeMappingForDescriptor(view))native_adreno_metal_diag.forced_unmaps=native_adreno_metal_diag.forced_unmaps+1;',
+     '        while(IOMemoryMap *map=removeMappingForDescriptor(view)) {map->unmap();map->release();native_adreno_metal_diag.forced_unmaps=native_adreno_metal_diag.forced_unmaps+1;}'),
 ]
 for old, new in publish_replacements:
     if old not in publish_src:
@@ -62,6 +64,27 @@ for old, new in publish_replacements:
     publish_src = publish_src.replace(old, new, 1)
 staged_publish = out / 'NativeAdrenoPublish.cpp'
 staged_publish.write_text(publish_src)
+
+# Disconnect any lingering user PTEs before returning non-pooled BO pages to VM so a ledger/Jetsam-killed
+# client cannot panic pmap_assert_free.
+mem_src = (driver / 'NativeAdrenoMemory.cpp').read_text()
+mem_replacements = [
+    ('extern "C" {volatile uint32_t native_adreno_trace_stage;}',
+     'extern "C" {volatile uint32_t native_adreno_trace_stage; unsigned int pmap_disconnect(unsigned int pn);}'),
+    ('        native_adreno_trace_stage=33;\n'
+     '        descriptor_->release();descriptor_=nullptr;',
+     '        if(spans_)for(size_t i=0;i<span_count_;++i)\n'
+     '            for(size_t off=0;off<spans_[i].bytes;off+=4096)\n'
+     '                pmap_disconnect(static_cast<unsigned int>((spans_[i].physical+off)>>12));\n'
+     '        native_adreno_trace_stage=33;\n'
+     '        descriptor_->release();descriptor_=nullptr;'),
+]
+for old, new in mem_replacements:
+    if old not in mem_src:
+        sys.exit('build-adreno610.py: expected snippet missing from NativeAdrenoMemory.cpp: ' + old.splitlines()[0])
+    mem_src = mem_src.replace(old, new, 1)
+staged_mem = out / 'NativeAdrenoMemory.cpp'
+staged_mem.write_text(mem_src)
 
 # Raise SMMU VM span capacity (131072 -> 262144) and budget (262144 -> 524288) so multi-client
 # scattered BOs + IOSurface imports never hit kIOReturnNoResources in NativeAdrenoVm::preflight,
@@ -103,6 +126,7 @@ staged_vm.write_text(vm_src)
 
 staged_map = {
     'NativeAdrenoPublish': staged_publish,
+    'NativeAdrenoMemory': staged_mem,
     'NativeAdrenoGpuContext': staged_gpuctx,
     'NativeAdrenoVm': staged_vm,
 }
